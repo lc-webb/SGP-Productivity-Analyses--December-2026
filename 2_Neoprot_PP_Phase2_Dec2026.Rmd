@@ -1,0 +1,3497 @@
+---
+title: "Neoproterozoic Productivity Proxy"
+author: "Lucy C. Webb"
+date: "`r Sys.Date()`"
+output:
+  pdf_document: default
+  html_document: default
+---
+This code will be used to analyze paleoproductivity proxies through the Mesoproterozoic, Neoproterozoic, and early Paleozoic using geochemical data compiled in the Sedimentary Geochemistry and Paleoenvironments Project database (https://sgp-search.io/search). Data used in this code is from the Phase 2 data compilation. All code included here is to analyze the data and produce the figures from the main text and supplement. 
+
+All code should run if this .Rmd file is in the folder with the dataset downloaded through the SGP API call. If that dataset (as a .csv file) is not present in the folder this .Rmd file is in, use the R script titled '1_SGP_API_call.R' first, then proceed to this .Rmd file. Once you have run the API call script once, you should not have to do it again. 
+
+# 0) Setup
+``` {r, rmd file setup}
+# Global chunk options
+knitr::opts_chunk$set(echo =TRUE,
+                      warning = FALSE,
+                      message = FALSE,
+                      fig.align = "left")
+
+# set seed for reproducibility
+set.seed(87)
+```
+
+
+## 0.1) Load packages
+```{r load packages, echo=TRUE, warnings = FALSE, message=FALSE}
+
+library(dplyr)
+library(ggthemes)
+library(maps)
+library(pals)
+library(this.path)
+library(simpleboot)
+library(sp)
+library(tidyverse)
+library(grid)
+library(gridExtra)
+library(cowplot)
+library(ggpubr)
+library(ggplot2)
+library(paletteer)
+library(RColorBrewer)
+library(purrr)
+library(ggpmisc)
+library(mcp)
+library(fANCOVA)
+library(multcomp)
+library(multcompView)
+library(rcompanion)
+library(see)
+library(rstatix)
+library(writexl)
+library(here)
+library(deeptime)
+```
+
+## 0.2) Create output folder
+Create an output folder within this directory to maintain file organization and prevent overwriting of the created files. 
+```{r output folder, results='hide'}
+getwd()
+
+# create folder name that auto updates the data
+output_folder <- paste0("Output_", format(Sys.Date(), "%m_%Y")) # uses system month and year
+#output_folder <- "Output_for_Publication" 
+
+# generate a directory with that name if it doesn't already exist
+if (!dir.exists(output_folder)) {
+  dir.create(output_folder)
+}
+
+# check it was created
+list.dirs()
+```
+
+## 0.3) Create Values for common plotting customization
+``` {r}
+# blank out axes and backgrounds
+y_axis_blank <- theme(
+  axis.title.y = element_blank(),
+  axis.ticks.y = element_blank(),
+  axis.text.y = element_blank()
+)
+
+x_axis_blank <- theme(
+  axis.title.x = element_blank(),
+  axis.ticks.x = element_blank(),
+  axis.text.x = element_blank()
+)
+
+back_blank <- theme(plot.background = element_blank(),
+    panel.background = element_blank())
+
+# Set consistent color scheme for proxies
+variable_colors <- c(
+  "TOC" = "#5DB8AC",
+  "Cu" = "#EE9780",
+  "Ni" = "#B195C6",
+  "FePy" = "#F0D89E",
+  "P" = "#6FA3C4"
+)
+
+variable_colors. <- c(
+  "TOC..wt.." = "#5DB8AC",
+  "Cu..ppm." = "#EE9780",
+  "Ni..ppm." = "#B195C6",
+  "Fe.py..wt.." = "#F0D89E",
+  "P..ppm." = "#6FA3C4"
+)
+```
+
+
+# 1) Load Data
+The .csv used here has all data in SGP from 2050 Ma to 400 Ma. This csv should be available in your directory if you used the the R script titled '1_SGP_API_call.R' first.
+
+The API was: 
+{"type":"samples","filters":{"interpreted_age":[400,2050]},"show":["fe_carb_seq","fe_mag_seq","fe","fe_hr_fe_t","fe_ox_seq","fe_py","fe_hr","fe_avs","fe_hcl","fe_py_fe_hr","s_py","s_org","s","avs","s_so4","cas","toc","tic","delta_c13_org","tot_c","delta_c13_carb","delta_o18_carb","carb","n","delta_n15","cn_ratio","p_fe1_seq","p","p_auth_seq","p_mag_seq","p_det_seq","p_fe2_seq","p_inorg","p_org_seq","alu","ca","cu","k","mg","na","ni","si","ti","u","mo","ree","rey","hree","mree","lree","loi","cia","alternate_name","height_meters","section_name","sample_type","site_type","state_province","country","site_desc","coord_lat","craton_terrane","coord_long","basin_name","basin_type","meta_bin","verb_strat_unit","strat_unit","environment_notes","environment_bin","is_turbiditic","geol_age","age_verb","lithology_name","lithology_class","lithology_text","lithology_comp","lithology_notes","fossil_verb","sedstruct_name","interpreted_age","interpreted_age_notes","max_age","min_age","project_name","project_type","data_source","sample_notes","geochem_method","experiment_method_code","analytical_method_code","analysis_ref_short"]}
+```{r load data, echo=TRUE, results='hide', message=FALSE}
+# Load data
+full.data <- read.csv("phase2_2050_400_data.csv")
+
+# Check that loading worked
+glimpse(full.data)
+```
+There should be 41554 obs. of 148 variables to start.
+
+# 2) Filter data
+## 2.1) Age and location filtering
+Now that the full dataset is loaded into R, we will filter for samples with age and geographic location data (required for inverse weighted bootstrap resampling), marine samples, and subset the data for the elements of interest to create a focused dataframe. 
+```{r Interpreted age and lat/long filter, echo=TRUE, message=FALSE}
+ # remove samples without interpreted age and create new df
+df.shale <- filter(full.data, !is.na(interpreted.age))
+
+df.shale <- filter(df.shale, !is.na(site.latitude)) # remove samples without latitude data
+df.shale <- filter(df.shale, !is.na(site.longitude)) # remove samples without longitude data
+
+df.shale <- filter(df.shale, interpreted.age <= 2050)
+df.shale <- filter(df.shale, interpreted.age >= 400)
+
+# Check that no samples without age or spatial data remain in df.shale
+any(is.na(df.shale[, c("interpreted.age", "site.latitude", "site.longitude")])) 
+# If FALSE is returned, no NA's remain in age or lat/long columns
+nrow(df.shale) # returns 40546 rows
+```
+
+## 2.2) Marine, clastic filtering 
+This compilation focuses on proxy data from marine, fine-grained clastic rocks ('shale'). Filter dataset to select only fine-grained clastic lithology classes and remove data from terrestrial deposits (lacustrine and fluvial) and amphibolite grade. 
+```{r marine, shale filtering, echo=TRUE, message=FALSE}
+# Select fine-grained siliciclastic samples or samples with Al wt% > 3.4 (likely shale)
+df.shale <- df.shale %>%
+  filter(is.na(lithology.name) & Al..wt.. >= 3.4 |
+    lithology.name %in% c(
+    "argillite",
+    "clay",
+    "claystone",
+    "meta-argillite",
+    "metapelite",
+    "metasiltstone",
+    "mud",
+    "mudstone",
+    "oil shale",
+    "pelite",
+    "phosphorite",
+    "shale",
+    "silt",
+    "siltite",
+    "siltstone",
+    "slate"
+  ))
+
+# Remove samples from non-marine settings
+df.shale <- df.shale %>%
+  filter(is.na(environmental.bin) |
+    !environmental.bin %in% c("fluvial", "lacustrine", "igneous (sill)"))
+
+# Remove amphibolite grade samples
+df.shale <- df.shale %>%
+  filter(is.na(metamorphic.bin) | !(metamorphic.bin == "Amphibolite"))
+
+nrow(df.shale) # returns 22987 samples
+```
+
+## 2.3) Remove ore grade and shungites
+Remove ore grade samples (determined as samples with Mo and U concentrations above 1000ppm). Removing shungites by filtering for samples with < 20 wt% TOC. These are dominantly from the Paleoproterozoic Zaonega Formation. 
+```{r ore grade filtering}
+df.shale <- filter(df.shale, Mo..ppm. < 1000 | is.na(Mo..ppm.))
+df.shale <- filter(df.shale, U..ppm. < 1000 | is.na(U..ppm.))
+df.shale <- filter(df.shale, Ni..ppm. < 1000 | is.na(Ni..ppm.))
+df.shale <- filter(df.shale, Cu..ppm. < 1000 | is.na(Cu..ppm.))
+
+df.shale <- filter(df.shale, TOC..wt.. < 20 | is.na(TOC..wt..))
+
+nrow(df.shale) # Returns df with 22731 samples
+```
+
+## 2.4) Select geochemical data of interest
+```{r select geochemical variables of interest, echo=TRUE, message=FALSE}
+# ensure all numeric variables are numeric
+num_var <- c(
+  "height.depth",
+  "site.latitude", "site.longitude",
+  "interpreted.age", "max.age", "min.age",
+  "Fe.carb.seq...wt..", "Fe.ox.seq...wt..", "Fe.mag.seq...wt..", "Fe.py..wt..", 
+  "Fe..wt..","FeHR..wt..", "FeHR.FeT", "Fe.py.FeHR", "Fe.AVS..wt..", 
+  "Fe.HCl..wt..", "S..wt..", "Total.Carbon..wt..", "TOC..wt..", "TIC..wt..", 
+  "N..wt..", "C.N..atomic.", "P..ppm.", "P.Fe1.seq...ppm.", "P.auth.seq...ppm.", 
+  "P.det.seq...ppm.", "P.mag.seq...ppm.", "P.Fe2.seq...ppm.",
+  "P.org.seq...ppm.", "P.inorg..ppm.", "Al..wt..", "Ca..wt..", "Cu..ppm.", 
+  "K..wt..", "Mg..wt..", "Mo..ppm.", "Na..wt..", "Ni..ppm.", "Si..wt..", "Ti..wt..",
+  "U..ppm.", "REE..ppm.", "LREE..ppm.", "MREE..ppm.", "HREE..ppm.", "REY..ppm.", 
+  "LOI..wt..", "CIA", "Zn..ppm."
+)
+
+for (x in num_var) {
+  df.shale[[x]] <- as.numeric(df.shale[[x]])
+}
+
+# select subset of variables of interest
+df.shale.proxy <- df.shale[, c(
+  "sample.identifier",
+  "sample.original.name",
+  "height.depth",
+  "section.name",
+  "stratigraphic.unit",
+  "site.type",
+  "country",
+  "site.latitude", "site.longitude",
+  "metamorphic.bin",
+  "interpreted.age", "max.age", "min.age",
+  "environmental.bin",
+  "lithology.name",
+  "turbiditic..t.f.",
+  "Al..wt..",
+  "Mo..ppm.",
+  "U..ppm.",
+  "Cu..ppm.",
+  "Ni..ppm.",
+  "TOC..wt..",
+  "P..ppm.",
+  "Zn..ppm.",
+  "Fe..wt..", "Fe.carb.seq...wt..", "Fe.ox.seq...wt..", "Fe.mag.seq...wt..", "Fe.py..wt..",
+  "FeHR..wt..", "FeHR.FeT", "Fe.py.FeHR"
+)]
+
+# check new df
+head(df.shale.proxy)
+nrow(df.shale.proxy)
+```
+
+## 2.5) Add Periods to df
+```{r add periods to proxy df, echo=TRUE, results='hide', message=FALSE}
+df.shale.proxy$geological.period <- NA # initiate geologic age column with all NAs
+
+# Assign samples ages based on interpreted age
+df.shale.proxy$geological.period[df.shale.proxy$interpreted.age <= 2050 &
+  df.shale.proxy$interpreted.age > 1800] <- "Orosirian"
+df.shale.proxy$geological.period[df.shale.proxy$interpreted.age <= 1800 &
+  df.shale.proxy$interpreted.age > 1600] <- "Statherian"
+df.shale.proxy$geological.period[df.shale.proxy$interpreted.age <= 1600 &
+  df.shale.proxy$interpreted.age > 1400] <- "Calymmian"
+df.shale.proxy$geological.period[df.shale.proxy$interpreted.age <= 1400 &
+  df.shale.proxy$interpreted.age > 1200] <- "Ectasian"
+df.shale.proxy$geological.period[df.shale.proxy$interpreted.age <= 1200 &
+  df.shale.proxy$interpreted.age > 1000] <- "Stenian"
+df.shale.proxy$geological.period[df.shale.proxy$interpreted.age <= 1000 &
+  df.shale.proxy$interpreted.age > 720] <- "Tonian"
+df.shale.proxy$geological.period[df.shale.proxy$interpreted.age <= 720 &
+  df.shale.proxy$interpreted.age > 635] <- "Cryogenian"
+df.shale.proxy$geological.period[df.shale.proxy$interpreted.age <= 635 &
+  df.shale.proxy$interpreted.age > 541] <- "Ediacaran"
+df.shale.proxy$geological.period[df.shale.proxy$interpreted.age <= 541 &
+  df.shale.proxy$interpreted.age > 485.4] <- "Cambrian"
+df.shale.proxy$geological.period[df.shale.proxy$interpreted.age <= 485.4 &
+  df.shale.proxy$interpreted.age > 443.8] <- "Ordovician"
+df.shale.proxy$geological.period[df.shale.proxy$interpreted.age <= 443.8 &
+  df.shale.proxy$interpreted.age > 419.2] <- "Silurian"
+df.shale.proxy$geological.period[df.shale.proxy$interpreted.age <= 419.2 &
+  df.shale.proxy$interpreted.age > 399] <- "Devonian"
+
+# Make geological.period a factor and relevel for plotting
+df.shale.proxy$geological.period <- factor(df.shale.proxy$geological.period,
+  levels = c(
+    "Orosirian",
+    "Statherian",
+    "Calymmian",
+    "Ectasian",
+    "Stenian",
+    "Tonian",
+    "Cryogenian",
+    "Ediacaran",
+    "Cambrian",
+    "Ordovician",
+    "Silurian",
+    "Devonian"
+  )
+)
+
+# Save period colors from timescale for plotting
+period_colors <- c(
+  "Orosirian" = "#F76898",
+  "Statherian" = "#F875A7",
+  "Calymmian" = "#FDC07A",
+  "Ectasian" = "#FDCC8A",
+  "Stenian" = "#FED99A",
+  "Tonian" = "#FEBF4E",
+  "Cryogenian" = "#FECC5C",
+  "Ediacaran" = "#FED96A",
+  "Cambrian" = "#7FA056",
+  "Ordovician" = "#009720",
+  "Silurian" = "#B3E1B6",
+  "Devonian" = "#C88C37"
+)
+
+# Check that units were labeled correctly
+period_test_plot <- ggplot(data = df.shale.proxy, 
+                           mapping = aes(interpreted.age, geological.period, color = geological.period)) +
+  geom_point() + scale_color_manual(values = period_colors)
+period_test_plot
+```
+
+## 2.6) Add Eras to df
+```{r add eras to proxy df, echo=TRUE, results='hide', message=FALSE}
+df.shale.proxy$geological.era <- NA # initiate geologic age column with all NAs
+
+# Assign samples ages based on interpreted age
+df.shale.proxy$geological.era[df.shale.proxy$interpreted.age <= 2050 &
+  df.shale.proxy$interpreted.age > 1600] <- "Paleoproterozoic"
+df.shale.proxy$geological.era[df.shale.proxy$interpreted.age <= 1600 &
+  df.shale.proxy$interpreted.age > 1000] <- "Mesoproterozoic"
+df.shale.proxy$geological.era[df.shale.proxy$interpreted.age <= 1000 &
+  df.shale.proxy$interpreted.age > 541] <- "Neoproterozoic"
+df.shale.proxy$geological.era[df.shale.proxy$interpreted.age <= 541 &
+  df.shale.proxy$interpreted.age > 400] <- "Paleozoic"
+
+# Make geological.era a factor and relevel for plotting
+df.shale.proxy$geological.era <- factor(df.shale.proxy$geological.era,
+  levels = c(
+    "Paleoproterozoic",
+    "Mesoproterozoic",
+    "Neoproterozoic",
+    "Paleozoic"
+  )
+)
+
+era_colors <- c(
+  "Paleoproterozoic"  = "#F74370",
+  "Mesoproterozoic"   = "#FDB462",
+  "Neoproterozoic"    = "#FEB341",
+  "Paleozoic"         = "#99C08D"
+)
+```
+
+## 2.7) Add timebins to df
+```{r add timebins to proxy df}
+# Parameters for binning
+bin_size <- 75 # set bin size in million years
+max_age <- 2050 # set maximum age of samples to be used in analyses
+min_age <- 400 # set minimum age of samples to be used in analyses
+
+# Bin samples and set assigned age to middle of bin
+df.shale.proxy$time.bin <- seq(
+  min_age, max_age, bin_size)[
+    as.numeric(cut(df.shale.proxy$interpreted.age, seq(min_age, max_age, bin_size)))] 
++ bin_size / 2
+
+# Check binning
+bin_check <- ggplot(data = df.shale.proxy, aes(interpreted.age, time.bin, group = time.bin)) +
+  geom_boxplot() +
+  geom_point() +
+  labs(title = "bin check") +
+  scale_y_continuous(breaks = seq(min_age + bin_size / 2, max_age + bin_size / 2, by = bin_size))
+bin_check
+```
+
+## 2.8) Save filtered df
+```{r save filtered proxy df, echo=TRUE, results='hide', message=FALSE}
+write.csv(df.shale.proxy, file.path(output_folder, "filtered.phase2.df.csv"))
+```
+
+# 3) Make tables, histograms, and plots of data coverage
+Using the filtered dataset with variables of interest, we will evaluate the temporal and spatial coverage of each proxy of interest. First, we will create a new dataframe with categorical values. This will prevent any additional labeling we do in these steps from impacting the raw data for analyses later. 
+
+## 3.1) Make df with context data as factors
+```{r new df for evaluating data, echo=FALSE}
+df.proxy.prelim.eval <- df.shale.proxy
+
+# Replace NAs with "no data" for plotting context data
+cols_to_clean <- c("lithology.name", "site.type", "environmental.bin", "metamorphic.bin", "turbiditic..t.f.")
+
+for (col in cols_to_clean) {
+  df.proxy.prelim.eval[[col]][df.proxy.prelim.eval[[col]] == ""] <- NA
+  df.proxy.prelim.eval[[col]][is.na(df.proxy.prelim.eval[[col]])] <- "no data"
+}
+
+# Reorder lithology factors for plotting
+df.proxy.prelim.eval$lithology.name <- factor(df.proxy.prelim.eval$lithology.name,
+  levels = c(
+    "claystone",
+    "mudstone",
+    "pelite",
+    "shale",
+    "siltstone",
+    "silt",
+    "argillite",
+    "slate",
+    "metasiltstone",
+    "meta-argillite",
+    "oil shale",
+    "phosphorite",
+    "no data"
+  )
+)
+
+df.proxy.prelim.eval$site.type <- factor(df.proxy.prelim.eval$site.type, levels = c(
+  "core", "outcrop", "cuttings", "no data"
+))
+
+df.proxy.prelim.eval$environmental.bin <- factor(df.proxy.prelim.eval$environmental.bin, levels = c(
+  "inner shelf (marine)", "outer shelf (marine)", "basinal (marine)", "no data"
+))
+
+df.proxy.prelim.eval$metamorphic.bin <- factor(df.proxy.prelim.eval$metamorphic.bin, levels = c(
+  "Diagenetic zone", "Anchizone", "Epizone", "no data"
+))
+
+df.proxy.prelim.eval$turbiditic..t.f.<- factor(df.proxy.prelim.eval$turbiditic..t.f., levels = c(
+  "true" , "false", "no data"
+))
+```
+
+## 3.2) Make histograms of context data
+Make 4 histograms of samples binned by 75 myr time bin and their lithology, environmental bin, metamorphic bin, and site type context data from SGP.
+``` {r make histograms of context data using prelim.eval df}
+# Make a consistent plot format + color scheme
+hist_theme <- function() {
+  list(
+    theme_bw(),
+    scale_x_reverse(),
+    theme(
+      panel.border = element_rect(fill = NA, color = "black", linewidth = 0.5),
+      axis.ticks = element_line(linewidth = 0.25), axis.title = element_text(size = 7),
+      axis.text = element_text(size = 7 , colour = "black"),
+      plot.margin = ggplot2::margin(0.5, 0.75, 0.5, 0.5),
+      legend.position = c(0, 1),
+      legend.justification = c("left", "top"),
+      legend.text = element_text(size = 6),
+      legend.title = element_text(size = 7),
+      legend.key.size = unit(0.2, 'cm'),
+      legend.background = element_rect(fill = "transparent"),
+      axis.title.y = element_text(margin = ggplot2::margin(t = 0, r = 5, b = 0, l = 0)),
+      axis.title.x = element_text(margin = ggplot2::margin(t = 5, r = 0, b = 0, l = 0)),
+      panel.grid.major = element_blank(), panel.grid.minor = element_blank()
+    ),
+    coord_geo(
+      xlim = c(2050, 400), ylim = c(0, 4000), expand = FALSE,
+      pos = as.list(rep("bottom", 1)),
+      abbrv = list(T),
+      height = list(unit(1, "lines")),
+      size = list(2),
+      bord = list(c("left", "bottom", "right")), lwd = as.list(0.2)
+    )
+  )
+}
+
+lith_colors <- c("#E8E5BE", "#E2D7AB", "#FAFFB1", "#BDECB7", "#84DBCC", "#C3BFD7", "#D89FB3", "#FD7E76", "#DF8484", "#98A3C0", "#99B2BB", "#E2B478", "#FEBF53", "#D9DC58", "#D9D9D9")
+colors_4 <- c("#84DBCC", "#FD7E76", "#C3BFD7", "#D9D9D9")
+
+# Make individual histogram plots
+lithology <- ggplot(df.proxy.prelim.eval, aes(x = interpreted.age, fill = lithology.name)) +
+  geom_histogram(aes(fill = lithology.name), alpha = 1, binwidth = bin_size) +
+  ylab("Samples") +
+  xlab("Time (Ma)") +
+  hist_theme() +
+  scale_fill_manual(values = lith_colors, name = "Lithology") +
+  guides(fill = guide_legend(ncol =2)) 
+
+site.type <- ggplot(df.proxy.prelim.eval, aes(x = interpreted.age)) +
+  geom_histogram(aes(fill = site.type), alpha = 1, binwidth = bin_size) +
+  ylab("") +
+  xlab("Time (Ma)") +
+  scale_fill_manual(values = colors_4, name = "Site Type") +
+  hist_theme() +
+  y_axis_blank
+
+environmental.bin <- ggplot(df.proxy.prelim.eval, aes(x = interpreted.age)) +
+  geom_histogram(aes(fill = environmental.bin), alpha = 1, binwidth = bin_size) +
+  ylab("") +
+  xlab("Time (Ma)") +
+  scale_fill_manual(name = "Environmental Bin", values = colors_4) +
+  hist_theme() +
+  y_axis_blank
+
+metamorphic.bin <- ggplot(df.proxy.prelim.eval, aes(x = interpreted.age)) +
+  geom_histogram(aes(fill = metamorphic.bin), alpha = 1, binwidth = bin_size) +
+  ylab("") +
+  xlab("Time (Ma)") +
+  scale_fill_manual(name = "Metamorphic Bin", values = colors_4) +
+  hist_theme() +
+  y_axis_blank
+
+# Arrange and save histogram plots
+context.hists <- ggarrange2(lithology, environmental.bin, metamorphic.bin, site.type, ncol = 4)
+
+ggsave(file.path(output_folder, "Fig_S1BCDE_Histograms of geologic context data.pdf"), context.hists, height = 3, width = 7, units ='in')
+ggsave(file.path(output_folder, "Fig_S1BCDE_Histograms of geologic context data.png"), context.hists, height = 3, width = 7, units ='in', dpi = 600)
+```
+
+## 3.3) Plot distribution of samples on map
+Use the assigned Geological.Period column as the fill color of points to show both geographical distribution on the map and the age of samples.  
+``` {r}
+# Create map figure
+map <- ggplot() +
+  borders("world", colour = "gray85", fill = "gray80", linewidth = 0.2) +
+  theme_map() +
+  geom_point(
+    aes(x = site.longitude, y = site.latitude, fill = geological.period),
+    data = df.proxy.prelim.eval,
+    alpha = .4,
+    shape = 21, size = 4, stroke = 0.2
+  ) +
+  scale_fill_manual(values = period_colors) +
+  labs(fill = "Period") +
+  theme(
+    plot.margin = ggplot2::margin(0.2, 0.2, 0.2, 0.2, "in"),
+    panel.border = element_rect(fill = NA, color = NA, linewidth = 2, linetype = "solid"),
+    legend.title = element_text (size = 7),
+    legend.text = element_text(size = 6),
+    legend.key.size = unit(0.2, 'cm')
+  ) +
+  guides(fill = guide_legend(override.aes = list(alpha = 1)))
+
+map
+ggsave(file.path(output_folder, "Fig_S1A_Map of samples in primary dataset color-coded by geologic period.pdf"), map, height = 4, width = 7, unit = 'in')
+ggsave(file.path(output_folder, "Fig_S1A_Map of samples in primary dataset color-coded by geologic period.png"), map, height = 4, width = 7, unit = 'in', dpi = 600)
+```
+
+## 3.4) Generate summary table of mean, median, and sample counts per bin by proxy
+``` {r, results='hide'}
+# Define numerical values of interest
+num_var_of_interest <- c("Al..wt..", "Cu..ppm.", "Ni..ppm.", "TOC..wt..", 
+                         "P..ppm.", "Fe.py..wt..", "FeHR.FeT", "Fe.py.FeHR", "Zn..ppm.")
+
+# Set FePy (wt%) data to NA for samples classified as euxinic. 
+# All other data from these samples remains for the other analyses. 
+# This ensures we do not lose data and that euxinic samples are removed from FePy analyses
+df.proxy.prelim.eval$Fe.py..wt..[df.proxy.prelim.eval$Fe.py.FeHR >= 0.6 |
+  is.na(df.proxy.prelim.eval$Fe.py.FeHR)] <- NA
+
+summary_table_era <- df.proxy.prelim.eval %>%
+  group_by(geological.era) %>%
+  summarise(across(
+    .cols = all_of(num_var_of_interest),
+    .fns = list(
+      mean = ~ mean(.x, na.rm = TRUE),
+      median = ~ median(.x, na.rm = TRUE),
+      n = ~ sum(!is.na(.x))
+    ),
+    .names = "{.col}_{.fn}"
+  ))
+
+summary_table_era
+write_xlsx(summary_table_era, file.path(output_folder, "Summary Table_Eras.xlsx"))
+
+summary_table_timebin <- df.proxy.prelim.eval %>%
+  group_by(time.bin) %>%
+  summarise(across(
+    .cols = all_of(num_var_of_interest),
+    .fns = list(
+      mean = ~ mean(.x, na.rm = TRUE),
+      median = ~ median(.x, na.rm = TRUE),
+      n = ~ sum(!is.na(.x))
+    ),
+    .names = "{.col}_{.fn}"
+  ))
+
+summary_table_timebin
+write_xlsx(summary_table_timebin, file.path(output_folder, "Summary Table_Timebin.xlsx"))
+
+summary_table_period <- df.proxy.prelim.eval %>%
+  group_by(geological.period) %>%
+  summarise(across(
+    .cols = all_of(num_var_of_interest),
+    .fns = list(
+      mean = ~ mean(.x, na.rm = TRUE),
+      median = ~ median(.x, na.rm = TRUE),
+      n = ~ sum(!is.na(.x))
+    ),
+    .names = "{.col}_{.fn}"
+  ))
+
+summary_table_period
+write_xlsx(summary_table_period, file.path(output_folder, "Summary Table_Period.xlsx"))
+```
+
+## 3.5) Generate stacked plots of context data (supplemental figures)
+```{r stacked plots of metamorphic bin context data}
+greyscale <- c('no data' = "#F5F5F5", 
+               "Epizone"= "#6C757D",
+               "Anchizone" = "darkgrey", 
+               'Diagenetic zone' = "lightgrey")
+
+df.proxy.prelim.eval$metamorphic.bin <- factor(df.proxy.prelim.eval$metamorphic.bin, 
+                                               levels = c("no data", 
+                                                          "Epizone", 
+                                                          "Anchizone", 
+                                                          "Diagenetic zone"))
+
+meta_stacked_plot_1 <- ggplot(df.proxy.prelim.eval, aes(fill=metamorphic.bin, x=geological.era)) +
+  xlab("Era") +
+  ylab("Percentage of samples per bin") +
+  labs(fill = "Metamorphic Bin") +
+  scale_fill_manual(values = greyscale) +
+  theme(panel.grid =element_blank(), panel.border=element_rect(color = "black", fill=NA)) +
+  geom_bar(position = "fill", stat = "count") +
+  coord_cartesian(expand = FALSE) +
+  scale_y_continuous(labels = scales::percent)
+
+meta_stacked_plot_2 <- ggplot(df.proxy.prelim.eval, aes(fill = metamorphic.bin, x = as.numeric(time.bin))) +
+  xlab("Time Bin (75 myr)") +
+  ylab("Percentage of samples per bin") +
+  labs(fill = "Metamorphic Bin") +
+  scale_fill_manual(values = greyscale) +
+  theme(panel.grid =element_blank(), panel.border=element_rect(color = "black", fill=NA)) +
+  geom_bar(position = "fill", stat = "count") +
+  coord_cartesian(expand = FALSE) +
+  scale_y_continuous(labels = scales::percent) 
+
+meta_stacked_plot_3 <- ggplot(subset(df.proxy.prelim.eval, (metamorphic.bin != "no data")), aes(fill = metamorphic.bin, x = as.numeric(time.bin))) +
+  xlab("Time Bin (75 myr)") +
+  ylab("Percentage of samples per bin") +
+  labs(fill = "Metamorphic Bin") +
+  scale_fill_manual(values = greyscale) +
+  theme(panel.grid =element_blank(), panel.border=element_rect(color = "black", fill=NA)) +
+  geom_bar(position = "fill", stat = "count") +
+  coord_cartesian(expand = FALSE) +
+  scale_y_continuous(labels = scales::percent) 
+
+meta_stacked_comp <- ggarrange(meta_stacked_plot_1,
+  meta_stacked_plot_2,
+ # meta_stacked_plot_3 + y_axis_blank,
+ common.legend = TRUE, nrow = 1, ncol = 2)
+meta_stacked_comp
+ggsave(file.path(output_folder, "extrafig_stacked_barplots_metamorphic_bin.pdf"), meta_stacked_comp, height = 3, width = 6, units = 'in')
+
+df.proxy.prelim.eval$metamorphic.bin <- factor(df.proxy.prelim.eval$metamorphic.bin, 
+                                               levels = c( "Diagenetic zone",
+                                                          "Anchizone",
+                                                          "Epizone",
+                                                          "no data"))
+
+TOC_bp_era_meta <- ggplot(data = subset(df.proxy.prelim.eval, !is.na(TOC..wt..)), aes(metamorphic.bin, TOC..wt.., fill = geological.era)) +
+  theme_classic() +
+  geom_boxplot(width = 0.6, position = position_dodge(0.8), notch = FALSE, color = "black", outlier.shape = NA, linewidth = 0.65) +
+  scale_fill_manual(values = era_colors) +
+    stat_summary(aes(label = after_stat(paste0("(",n,")")), group = metamorphic.bin), 
+               fun.data = function(x) data.frame(y = 4.5, n = length(x)),
+               geom = "text", size =2.5) +
+  coord_cartesian(ylim = c(0, 5), expand = TRUE) +
+  ylab("TOC (wt%)") + 
+  labs(fill = "Geological Era") +
+  theme(axis.title.y = element_text(size = 14))
+TOC_bp_era_meta
+
+Cu_bp_era_meta <- ggplot(data = subset(df.proxy.prelim.eval, !is.na(Cu..ppm.)), aes(metamorphic.bin, Cu..ppm., fill = geological.era)) +
+  theme_classic() +
+  geom_boxplot(width = 0.6, position = position_dodge(0.8), notch = FALSE, color = "black", outlier.shape = NA, linewidth = 0.65) +
+  scale_fill_manual(values = era_colors) +
+    stat_summary(aes(label = after_stat(paste0("(",n,")")), group = metamorphic.bin), 
+               fun.data = function(x) data.frame(y = 85, n = length(x)),
+               geom = "text", size =2.5) +
+  coord_cartesian(ylim = c(0, 100), expand = TRUE) +
+  ylab("Cu (ppm)") + 
+  theme(axis.title.y = element_text(size = 14))
+Cu_bp_era_meta
+
+Ni_bp_era_meta <- ggplot(data = subset(df.proxy.prelim.eval, !is.na(Ni..ppm.)), aes(metamorphic.bin, Ni..ppm., fill = geological.era)) +
+  theme_classic() +
+  geom_boxplot(width = 0.6, position = position_dodge(0.8), notch = FALSE, color = "black", outlier.shape = NA, linewidth = 0.65) +
+  scale_fill_manual(values = era_colors) +
+    stat_summary(aes(label = after_stat(paste0("(",n,")")), group = metamorphic.bin), 
+               fun.data = function(x) data.frame(y = 85, n = length(x)),
+               geom = "text", size =2.5) +
+  coord_cartesian(ylim = c(0, 100), expand = TRUE) +
+  ylab("Ni (ppm)") + 
+  theme(axis.title.y = element_text(size = 14))
+Ni_bp_era_meta
+
+FePy_bp_era_meta <- ggplot(data = subset(df.proxy.prelim.eval, !is.na(Fe.py..wt..)), aes(metamorphic.bin, Fe.py..wt.., fill = geological.era)) +
+  theme_classic() +
+  geom_boxplot(width = 0.6, position = position_dodge(0.8), notch = FALSE, color = "black", outlier.shape = NA, linewidth = 0.65) +
+  scale_fill_manual(values = era_colors) +
+   stat_summary(aes(label = after_stat(paste0("(",n,")")), group = metamorphic.bin), 
+               fun.data = function(x) data.frame(y = 1.4, n = length(x)),
+               geom = "text", size =2.5) +
+  coord_cartesian(ylim = c(0, 1.5), expand = TRUE) +
+  ylab("FePy (wt%)") +  
+  theme(axis.title.y = element_text(size = 14))
+FePy_bp_era_meta
+
+P_bp_era_meta <- ggplot(data = subset(df.proxy.prelim.eval, !is.na(P..ppm.)), aes(metamorphic.bin, P..ppm., fill = geological.era)) +
+  theme_classic() +
+  geom_boxplot(width = 0.6, position = position_dodge(0.8), notch = FALSE, color = "black", outlier.shape = NA, linewidth = 0.65) +
+  scale_fill_manual(values = era_colors) + 
+    stat_summary(aes(label = after_stat(paste0("(",n,")")), group = metamorphic.bin), 
+               fun.data = function(x) data.frame(y = 1850, n = length(x)),
+               geom = "text", size =2.5) +
+  ylab("P (ppm)") +  
+  theme(axis.title.y = element_text(size = 14)) +
+  coord_cartesian(ylim = c(0, 2000), expand = TRUE)
+P_bp_era_meta
+
+# Make compilation plot
+bp_era_meta_comp <- ggarrange(
+  TOC_bp_era_meta + x_axis_blank + back_blank,
+  Cu_bp_era_meta + x_axis_blank + back_blank,
+  Ni_bp_era_meta + x_axis_blank + back_blank,
+  FePy_bp_era_meta + x_axis_blank + back_blank,
+  P_bp_era_meta + back_blank + theme(axis.title.x = element_blank()),
+  nrow = 5, heights = c(1.5, 1.5, 1.5, 1.5, 1.5), common.legend = TRUE, align = "v")
+
+bp_era_meta_comp
+
+ggsave(file.path(output_folder, "Fig_S10_MetamorphicGrade_Boxplots_PreIllustrator.pdf"), bp_era_meta_comp, height = 11, width = 8)
+```
+
+```{r redox class}
+df.proxy.prelim.eval <- df.proxy.prelim.eval %>%
+  mutate(redox_class = ifelse(is.na(FeHR.FeT) | is.na(Fe.py.FeHR), 'no data',
+                              ifelse(FeHR.FeT < 0.38 & Fe.py.FeHR < 0.8, 'oxic',
+                                     ifelse(FeHR.FeT < 0.38 & Fe.py.FeHR >= 0.8, 'porewater sulfide',
+                                            ifelse(FeHR.FeT >= 0.38 & Fe.py.FeHR < 0.8,'ferruginous',
+                                                   ifelse(FeHR.FeT >= 0.38 & Fe.py.FeHR >= 0.8, 'euxinic',
+                                                          'unclassified'))))))
+
+df.proxy.prelim.eval$redox_class <- factor(df.proxy.prelim.eval$redox_class, levels = c(
+  "no data", "porewater sulfide", "oxic", "ferruginous", "euxinic"))
+
+redox_colors <- c("no data"= "#fee9e1", "porewater sulfide" = "#b09e99", 
+                  "oxic" = "#fad4c0", 'ferruginous' = "#8cdfd6", "euxinic" = "#64b6ac")
+
+redox_stacked_plot_1 <- ggplot(df.proxy.prelim.eval, aes(fill = redox_class, x = geological.era)) +
+  xlab("Era") +
+  ylab("Percentage of samples per bin") +
+  labs(fill = "Redox Classification") +
+  scale_fill_manual(values = redox_colors) +
+  theme(panel.grid = element_blank(), panel.border = element_rect(color = "black", fill = NA)) +
+  geom_bar(position = "fill", stat = "count") +
+  coord_cartesian(expand = FALSE) +
+  scale_y_continuous(labels = scales::percent)
+redox_stacked_plot_1
+
+redox_stacked_plot_2 <- ggplot(df.proxy.prelim.eval, aes(fill = redox_class, x = time.bin)) +
+  xlab("Time Bin") +
+  ylab("Percentage of samples per bin") +
+  labs(fill = "Redox Classification") +
+  theme(panel.grid = element_blank(), panel.border = element_rect(color = "black", fill = NA)) +
+  geom_bar(position = "fill", stat = "count") +
+  scale_fill_manual(values = redox_colors) +
+  coord_cartesian(expand = FALSE) +
+  scale_y_continuous(labels = scales::percent)
+redox_stacked_plot_2
+
+redox_stacked_plot_3 <- ggplot(subset(df.proxy.prelim.eval, (redox_class != "no data")), 
+                               aes(fill = redox_class, x = geological.era)) +
+  xlab("Era") +
+  ylab("Percentage of samples per bin") +
+  labs(fill = "Redox Classification") +
+  theme(panel.grid = element_blank(), panel.border = element_rect(color = "black", fill = NA)) +
+  geom_bar(position = "fill", stat = "count") +
+  scale_fill_manual(values = redox_colors) +
+  coord_cartesian(expand = FALSE) +
+  scale_y_continuous(labels = scales::percent) 
+redox_stacked_plot_3
+
+redox_stacked_comp <- ggarrange(redox_stacked_plot_1, 
+                                redox_stacked_plot_2 + y_axis_blank,
+                                common.legend = TRUE, 
+                                nrow = 1, ncol = 2)
+redox_stacked_comp
+ggsave(file.path(output_folder, "stacked_barplots_redox_class.pdf"), redox_stacked_comp, height = 1.75, width = 4)
+
+
+redox_class_check <- ggplot(df.proxy.prelim.eval, aes(FeHR.FeT, Fe.py.FeHR, color = redox_class)) +
+  geom_point() 
+redox_class_check
+
+TOC_bp_era_redox <- ggplot(data = subset(df.proxy.prelim.eval, !is.na(TOC..wt..)), aes(redox_class, TOC..wt.., fill = geological.era)) +
+  theme_classic() +
+  geom_boxplot(width = 0.6, position = position_dodge(0.8), notch = FALSE, color = "black", outlier.shape = NA, linewidth = 0.65) +
+  scale_fill_manual(values = era_colors) +
+   stat_summary(aes(label = after_stat(paste0("(",n,")")), group = redox_class), 
+               fun.data = function(x) data.frame(y = 4.8, n = length(x)),
+               geom = "text", size =2.5) +
+  coord_cartesian(ylim = c(0, 5), expand = TRUE) +
+  labs(fill = "Geological Era") + ylab("TOC (wt%)") +
+  theme(axis.title.y = element_text(size = 14), legend.background = element_blank())
+TOC_bp_era_redox
+
+Cu_bp_era_redox <- ggplot(data = subset(df.proxy.prelim.eval, !is.na(Cu..ppm.)), aes(redox_class, Cu..ppm., fill = geological.era)) +
+  theme_classic() +
+  geom_boxplot(width = 0.6, position = position_dodge(0.8), notch = FALSE, color = "black", outlier.shape = NA, linewidth = 0.65) +
+  scale_fill_manual(values = era_colors) +
+   stat_summary(aes(label = after_stat(paste0("(",n,")")), group = redox_class), 
+               fun.data = function(x) data.frame(y = 85, n = length(x)),
+               geom = "text", size =2.5) +
+  coord_cartesian(ylim = c(0, 100), expand = TRUE) +
+  ylab("Cu (ppm)") +  
+  theme(axis.title.y = element_text(size = 14))
+Cu_bp_era_redox
+
+Ni_bp_era_redox <- ggplot(data = subset(df.proxy.prelim.eval, !is.na(Ni..ppm.)), aes(redox_class, Ni..ppm., fill = geological.era)) +
+  theme_classic() +
+  geom_boxplot(width = 0.6, position = position_dodge(0.8), notch = FALSE, color = "black", outlier.shape = NA, linewidth = 0.65) +
+  scale_fill_manual(values = era_colors) +
+   stat_summary(aes(label = after_stat(paste0("(",n,")")), group = redox_class), 
+               fun.data = function(x) data.frame(y = 85, n = length(x)),
+               geom = "text", size =2.5) +
+  coord_cartesian(ylim = c(0, 100), expand = TRUE) +
+  ylab("Ni (ppm)") +  
+  theme(axis.title.y = element_text(size = 14))
+Ni_bp_era_redox
+
+FePy_bp_era_redox <- ggplot(data = subset(df.proxy.prelim.eval, !is.na(Fe.py..wt..) & redox_class != 'no data'), aes(redox_class, Fe.py..wt.., fill = geological.era)) +
+  theme_classic() +
+  geom_boxplot(width = 0.6, position = position_dodge(0.8), notch = FALSE, color = "black", outlier.shape = NA, linewidth = 0.65) +
+  scale_fill_manual(values = era_colors) +
+   stat_summary(aes(label = after_stat(paste0("(",n,")")), group = redox_class), 
+               fun.data = function(x) data.frame(y = 1.4, n = length(x)),
+               geom = "text", size =2.5) +
+  coord_cartesian(ylim = c(0, 1.5), expand = TRUE) +
+  ylab("FePy (wt%)") +  scale_x_discrete(drop = FALSE) +
+  theme(axis.title.y = element_text(size = 14))
+FePy_bp_era_redox
+
+P_bp_era_redox <- ggplot(data = subset(df.proxy.prelim.eval, !is.na(P..ppm.)), aes(redox_class, P..ppm., fill = geological.era)) +
+  theme_classic() +
+  geom_boxplot(width = 0.6, position = position_dodge(0.8), notch = FALSE, color = "black", outlier.shape = NA, linewidth = 0.65) +
+  scale_fill_manual(values = era_colors) + 
+   stat_summary(aes(label = after_stat(paste0("(",n,")")), group = redox_class), 
+               fun.data = function(x) data.frame(y = 1800, n = length(x)),
+               geom = "text", size =2.5) +
+  xlab("Redox Classification") + ylab("P (ppm)") +
+  theme(axis.title.y = element_text(size = 14)) +
+  coord_cartesian(ylim = c(0, 2000), expand = TRUE)
+P_bp_era_redox
+
+# Make compilation plot
+bp_era_redox_comp <- ggarrange(
+  TOC_bp_era_redox + theme(
+    axis.text.x = element_blank(),
+    axis.ticks.x = element_blank(),
+    axis.title.x = element_blank(),
+    plot.background = element_blank(),
+    panel.background = element_blank()
+  ),
+  Cu_bp_era_redox + theme(
+    axis.text.x = element_blank(),
+    axis.ticks.x = element_blank(),
+    axis.title.x = element_blank(),
+    plot.background = element_blank(),
+    panel.background = element_blank()
+  ),
+  Ni_bp_era_redox + theme(
+    axis.text.x = element_blank(),
+    axis.ticks.x = element_blank(),
+    axis.title.x = element_blank(),
+    plot.background = element_blank(),
+    panel.background = element_blank()
+  ),
+  FePy_bp_era_redox + theme(
+    axis.text.x = element_blank(),
+    axis.ticks.x = element_blank(),
+    axis.title.x = element_blank(),
+    plot.background = element_blank(),
+    panel.background = element_blank()
+  ),
+  P_bp_era_redox + theme(
+    plot.background = element_blank(),
+    panel.background = element_blank(),
+    legend.background = element_blank()
+  ),
+  nrow = 5, heights = c(1.5, 1.5, 1.5, 1.5, 1.5), common.legend = TRUE, align = "v",
+  labels = 'auto'
+)
+bp_era_redox_comp
+
+ggsave(file.path(output_folder, "Fig_S8_RedoxBoxplots_PreIllustrator.pdf"), bp_era_redox_comp, height = 11, width = 8)
+```
+
+```{r}
+bluescale <- c('no data' = "#eff3ff", 'inner shelf (marine)' = "#c6dbef", 
+              'outer shelf (marine)' =  "#9ecae1", 'basinal (marine)' = "#6baed6", "#2171b5")
+
+df.proxy.prelim.eval$environmental.bin <- factor(df.proxy.prelim.eval$environmental.bin, levels = c(
+  "no data","inner shelf (marine)", "outer shelf (marine)", "basinal (marine)"))
+
+envir_stacked_plot_1 <- ggplot(df.proxy.prelim.eval, aes(fill = environmental.bin, x = geological.era)) +
+  xlab("Era") +
+  ylab("Percentage of samples per bin") +
+  labs(fill = "Environmental Bin") +
+  theme(panel.grid = element_blank(), panel.border = element_rect(color = "black", fill = NA)) +
+  geom_bar(position = "fill", stat = "count") +
+  scale_fill_manual(values = bluescale) +
+  coord_cartesian(expand = FALSE) +
+  scale_y_continuous(labels = scales::percent)
+envir_stacked_plot_1
+
+envir_stacked_plot_2 <- ggplot(df.proxy.prelim.eval, aes(fill = environmental.bin, x = as.numeric(time.bin))) +
+  xlab("Time Bin (75 myr)") +
+  ylab("Percentage of samples per bin") +
+  labs(fill = "Environmental Bin") +
+  theme(panel.grid = element_blank(), panel.border = element_rect(color = "black", fill = NA)) +
+  geom_bar(position = "fill", stat = "count") +
+  scale_fill_manual(values = bluescale) +
+  coord_cartesian(expand = FALSE) +
+  scale_y_continuous(labels = scales::percent)
+envir_stacked_plot_2
+
+envir_stacked_plot_3 <- ggplot(subset(df.proxy.prelim.eval, (environmental.bin != "no data")), aes(fill = environmental.bin, x = as.numeric(time.bin))) +
+  xlab("Time Bin (75 myr)") +
+  ylab("Percentage of samples per bin") +
+  labs(fill = "Environmental Bin") +
+  theme(panel.grid = element_blank(), panel.border = element_rect(color = "black", fill = NA)) +
+  geom_bar(position = "fill", stat = "count") +
+  scale_fill_manual(values = bluescale) +
+  coord_cartesian(expand = FALSE) +
+  scale_y_continuous(labels = scales::percent)
+envir_stacked_plot_3
+
+envir_stacked_comp <- ggarrange(envir_stacked_plot_1,
+  envir_stacked_plot_2 + y_axis_blank,
+ # envir_stacked_plot_3 + y_axis_blank,
+  common.legend = TRUE,
+  nrow = 1,
+  ncol = 2
+)
+envir_stacked_comp
+ggsave(file.path(output_folder, "stacked_barplots_environmental_bin.pdf"), envir_stacked_comp, height = 1.75, width = 4)
+
+
+TOC_bp_era_envir <- ggplot(data = subset(df.proxy.prelim.eval, !is.na(TOC..wt..)), aes(geological.era, TOC..wt.., fill = environmental.bin)) +
+  theme_classic() +
+  geom_boxplot(width = 0.6, position = position_dodge(0.8), notch = FALSE, color = "black", outlier.shape = NA, linewidth = 0.65) +
+  scale_fill_manual(values = bluescale) +
+  stat_summary(aes(label = after_stat(paste0("(",n,")")), group = geological.era), 
+               fun.data = function(x) data.frame(y = 4, n = length(x)),
+               geom = "text", size =2.5) +
+  coord_cartesian(ylim = c(0, 5), expand = TRUE) +
+  ylab("TOC (wt%)") + labs(fill = "Environmental Bin" ) +
+  theme(axis.title.y = element_text(size = 14))
+TOC_bp_era_envir
+
+Cu_bp_era_envir <- ggplot(data = subset(df.proxy.prelim.eval, !is.na(Cu..ppm.)), aes(geological.era, Cu..ppm., fill = environmental.bin)) +
+  theme_classic() +
+  geom_boxplot(width = 0.6, position = position_dodge(0.8), notch = FALSE, color = "black", outlier.shape = NA, linewidth = 0.65) +
+  scale_fill_manual(values = bluescale) +
+     stat_summary(aes(label = after_stat(paste0("(",n,")")), group = geological.era), 
+               fun.data = function(x) data.frame(y = 85, n = length(x)),
+               geom = "text", size =2.5) +
+  coord_cartesian(ylim = c(0, 100), expand = TRUE) +
+  ylab("Cu (ppm)") +
+  theme(axis.title.y = element_text(size = 14))
+Cu_bp_era_envir
+
+Ni_bp_era_envir <- ggplot(data = subset(df.proxy.prelim.eval, !is.na(Ni..ppm.)), aes(geological.era, Ni..ppm., fill = environmental.bin)) +
+  theme_classic() +
+  geom_boxplot(width = 0.6, position = position_dodge(0.8), notch = FALSE, color = "black", outlier.shape = NA, linewidth = 0.65) +
+  scale_fill_manual(values = bluescale) +
+     stat_summary(aes(label = after_stat(paste0("(",n,")")), group = geological.era), 
+               fun.data = function(x) data.frame(y = 85, n = length(x)),
+               geom = "text", size =2.5) +
+  coord_cartesian(ylim = c(0, 100), expand = TRUE) +
+  ylab("Ni (ppm)") +
+  theme(axis.title.y = element_text(size = 14))
+Ni_bp_era_envir
+
+FePy_bp_era_envir <- ggplot(data = subset(df.proxy.prelim.eval, !is.na(Fe.py..wt..)), aes(geological.era, Fe.py..wt.., fill = environmental.bin)) +
+  theme_classic() +
+  geom_boxplot(width = 0.6, position = position_dodge(0.8), notch = FALSE, color = "black", outlier.shape = NA, linewidth = 0.65) +
+  scale_fill_manual(values = bluescale) +
+     stat_summary(aes(label = after_stat(paste0("(",n,")")), group = geological.era), 
+               fun.data = function(x) data.frame(y = 1.2, n = length(x)),
+               geom = "text", size =2.5) +
+  coord_cartesian(ylim = c(0, 1.5), expand = TRUE) +
+  ylab("FePy (wt%)") +
+  theme(axis.title.y = element_text(size = 14))
+FePy_bp_era_envir
+
+P_bp_era_envir <- ggplot(data = subset(df.proxy.prelim.eval, !is.na(P..ppm.)), aes(geological.era, P..ppm., fill = environmental.bin)) +
+  theme_classic() +
+  geom_boxplot(width = 0.6, position = position_dodge(0.8), notch = FALSE, color = "black", outlier.shape = NA, linewidth = 0.65) +
+  scale_fill_manual(values = bluescale) +
+     stat_summary(aes(label = after_stat(paste0("(",n,")")), group = geological.era), 
+               fun.data = function(x) data.frame(y = 1500, n = length(x)),
+               geom = "text", size =2.5) +
+  ylab("P (ppm)") +
+  theme(axis.title.y = element_text(size = 14)) +
+  xlab("Era") +
+  coord_cartesian(ylim = c(0, 2000), expand = TRUE)
+P_bp_era_envir
+
+# Make compilation plot
+bp_era_envir_comp <- ggarrange(
+  TOC_bp_era_envir + x_axis_blank,
+  Cu_bp_era_envir + x_axis_blank,
+  Ni_bp_era_envir + x_axis_blank,
+  FePy_bp_era_envir + x_axis_blank,
+  P_bp_era_envir + theme(axis.title.x = element_blank()),
+  nrow = 5, heights = c(1.5, 1.5, 1.5, 1.5, 1.5), common.legend = TRUE, align = "v", labels = 'auto'
+)
+
+bp_era_envir_comp
+
+ggsave(file.path(output_folder, "Fig_S12_environmental_bin_boxplots.pdf"), bp_era_envir_comp, height = 11, width = 7)
+ggsave(file.path(output_folder, "Fig_S12_environmental_bin_boxplots.png"), bp_era_envir_comp, height = 11, width = 7, dpi = 600)
+```
+
+
+```{r}
+TOC_bp_era_envir <- ggplot(data = subset(df.proxy.prelim.eval, !is.na(TOC..wt..)), aes(environmental.bin, TOC..wt.., fill = geological.era)) +
+  theme_classic() +
+  geom_boxplot(width = 0.6, position = position_dodge(0.8), notch = FALSE, color = "black", outlier.shape = NA, linewidth = 0.65) +
+  scale_fill_manual(values = era_colors) +
+  stat_summary(aes(label = after_stat(paste0("(",n,")")), group = environmental.bin), 
+               fun.data = function(x) data.frame(y = 4, n = length(x)),
+               geom = "text", size =2.5) +
+  coord_cartesian(ylim = c(0, 5), expand = TRUE) +
+  ylab("TOC (wt%)") + labs(fill = "Geological Era") +
+  theme(axis.title.y = element_text(size = 14))
+TOC_bp_era_envir
+
+Cu_bp_era_envir <- ggplot(data = subset(df.proxy.prelim.eval, !is.na(Cu..ppm.)), aes(environmental.bin, Cu..ppm., fill = geological.era)) +
+  theme_classic() +
+  geom_boxplot(width = 0.6, position = position_dodge(0.8), notch = FALSE, color = "black", outlier.shape = NA, linewidth = 0.65) +
+  scale_fill_manual(values = era_colors) +
+    stat_summary(aes(label = after_stat(paste0("(",n,")")), group = environmental.bin), 
+               fun.data = function(x) data.frame(y = 85, n = length(x)),
+               geom = "text", size =2.5) +
+  coord_cartesian(ylim = c(0, 100), expand = TRUE) +
+  ylab("Cu (ppm)") +
+  theme(axis.title.y = element_text(size = 14))
+Cu_bp_era_envir
+
+Ni_bp_era_envir <- ggplot(data = subset(df.proxy.prelim.eval, !is.na(Ni..ppm.)), aes(environmental.bin, Ni..ppm., fill = geological.era)) +
+  theme_classic() +
+  geom_boxplot(width = 0.6, position = position_dodge(0.8), notch = FALSE, color = "black", outlier.shape = NA, linewidth = 0.65) +
+  scale_fill_manual(values = era_colors) +
+    stat_summary(aes(label = after_stat(paste0("(",n,")")), group = environmental.bin), 
+               fun.data = function(x) data.frame(y = 85, n = length(x)),
+               geom = "text", size =2.5) +
+  coord_cartesian(ylim = c(0, 100), expand = TRUE) +
+  ylab("Ni (ppm)") +
+  theme(axis.title.y = element_text(size = 14))
+Ni_bp_era_envir
+
+FePy_bp_era_envir <- ggplot(data = subset(df.proxy.prelim.eval, !is.na(Fe.py..wt..)), aes(environmental.bin, Fe.py..wt.., fill = geological.era)) +
+  theme_classic() +
+  geom_boxplot(width = 0.6, position = position_dodge(0.8), notch = FALSE, color = "black", outlier.shape = NA, linewidth = 0.65) +
+  scale_fill_manual(values = era_colors) +
+    stat_summary(aes(label = after_stat(paste0("(",n,")")), group = environmental.bin), 
+               fun.data = function(x) data.frame(y = 1.2, n = length(x)),
+               geom = "text", size =2.5) +
+  coord_cartesian(ylim = c(0, 1.5), expand = TRUE) +
+  ylab("FePy (wt%)") +
+  theme(axis.title.y = element_text(size = 14))
+FePy_bp_era_envir
+
+P_bp_era_envir <- ggplot(data = subset(df.proxy.prelim.eval, !is.na(P..ppm.)), aes(environmental.bin, P..ppm., fill = geological.era)) +
+  theme_classic() +
+  geom_boxplot(width = 0.6, position = position_dodge(0.8), notch = FALSE, color = "black", outlier.shape = NA, linewidth = 0.65) +
+  scale_fill_manual(values = era_colors) +
+  stat_summary(aes(label = after_stat(paste0("(",n,")")), group = environmental.bin), 
+               fun.data = function(x) data.frame(y = 1900, n = length(x)),
+               geom = "text", size =2.5) +
+  ylab("P (ppm)") +
+  theme(axis.title.y = element_text(size = 14)) +
+  xlab("Era") +
+  coord_cartesian(ylim = c(0, 2000), expand = TRUE)
+P_bp_era_envir
+
+# Make compilation plot
+bp_era_envir_comp <- ggarrange(
+  TOC_bp_era_envir + x_axis_blank + back_blank,
+  Cu_bp_era_envir +  x_axis_blank + back_blank,
+  Ni_bp_era_envir +  x_axis_blank + back_blank,
+  FePy_bp_era_envir +  x_axis_blank + back_blank,
+  P_bp_era_envir + back_blank + theme(axis.title.x = element_blank()),
+  nrow = 5, heights = c(1.5, 1.5, 1.5, 1.5, 1.5), common.legend = TRUE, align = "v"
+)
+
+bp_era_envir_comp
+
+ggsave(file.path(output_folder, "Fig_S11_environmental_bin_reverse_boxplot_PreIllustrator.pdf"), bp_era_envir_comp, height = 11, width = 8)
+```
+
+
+
+```{r, turbiditic}
+
+turb_scale <- c('no data' = "#FFEDD8", 'true' = "#D4A276", 
+              'false' =  "#8B5E34")
+
+df.proxy.prelim.eval$turbiditic..t.f. <- factor(df.proxy.prelim.eval$turbiditic..t.f., levels = c(
+  "no data","true", "false"))
+
+turb_stacked_plot_1 <- ggplot(df.proxy.prelim.eval, aes(fill = turbiditic..t.f., x = geological.era)) +
+  xlab("Era") +
+  ylab("Percentage of samples per bin") +
+  labs(fill = "Turbiditic (T/F)") +
+  scale_fill_manual(values = turb_scale) +
+  theme(panel.grid = element_blank(), panel.border = element_rect(color = "black", fill = NA)) +
+  geom_bar(position = "fill", stat = "count") +
+  coord_cartesian(expand = FALSE) +
+  scale_y_continuous(labels = scales::percent)
+turb_stacked_plot_1
+
+turb_stacked_plot_2 <- ggplot(df.proxy.prelim.eval, aes(fill = turbiditic..t.f., x = as.numeric(time.bin))) +
+  xlab("Time Bin (75 myr)") +
+  ylab("Percentage of samples per bin") +
+  labs(fill = "Turbiditic (T/F)") +
+  scale_fill_manual(values = turb_scale) +
+  theme(panel.grid = element_blank(), panel.border = element_rect(color = "black", fill = NA)) +
+  geom_bar(position = "fill", stat = "count") +
+  coord_cartesian(expand = FALSE) +
+  scale_y_continuous(labels = scales::percent) 
+turb_stacked_plot_2
+
+turb_stacked_plot_3 <- ggplot(subset(df.proxy.prelim.eval, (turbiditic..t.f. != "no data")), aes(fill = turbiditic..t.f., x = as.numeric(time.bin))) +
+  xlab("Time Bin (75 myr)") +
+  ylab("Percentage of samples per bin") +
+  labs(fill = "Turbiditic (T/F)") +
+  scale_fill_manual(values = turb_scale) +
+  theme(panel.grid = element_blank(), panel.border = element_rect(color = "black", fill = NA)) +
+  geom_bar(position = "fill", stat = "count") +
+  coord_cartesian(expand = FALSE) +
+  scale_y_continuous(labels = scales::percent) 
+turb_stacked_plot_3
+
+turb_stacked_comp <- ggarrange(turb_stacked_plot_1,
+  turb_stacked_plot_2 + y_axis_blank,
+  #turb_stacked_plot_3 + y_axis_blank,
+  common.legend = TRUE, nrow = 1, ncol = 2)
+turb_stacked_comp
+ggsave(file.path(output_folder, "stacked_barplots_turb.pdf"), turb_stacked_comp, height = 1.75, width = 4)
+
+TOC_bp_era_turb <- ggplot(data = subset(df.proxy.prelim.eval, !is.na(TOC..wt..)), aes(turbiditic..t.f., TOC..wt.., fill = geological.era)) +
+  theme_classic() +
+  geom_boxplot(width = 0.6, position = position_dodge(0.8), notch = FALSE, color = "black", outlier.shape = NA, linewidth = 0.65) +
+  scale_fill_manual(values = era_colors) +
+  stat_summary(aes(label = after_stat(paste0("(",n,")")), group = turbiditic..t.f.), 
+               fun.data = function(x) data.frame(y = 4.5, n = length(x)),
+               geom = "text", size =2.5) +
+  coord_cartesian(ylim = c(0, 5), expand = TRUE) +
+  ylab("TOC (wt%)") + labs(fill = "Geological Era") +
+  theme(axis.title.y = element_text(size = 14))
+TOC_bp_era_turb
+
+Cu_bp_era_turb <- ggplot(data = subset(df.proxy.prelim.eval, !is.na(Cu..ppm.)), aes(turbiditic..t.f., Cu..ppm., fill = geological.era)) +
+  theme_classic() +
+  geom_boxplot(width = 0.6, position = position_dodge(0.8), notch = FALSE, color = "black", outlier.shape = NA, linewidth = 0.65) +
+  scale_fill_manual(values = era_colors) +
+  stat_summary(aes(label = after_stat(paste0("(",n,")")), group = turbiditic..t.f.), 
+               fun.data = function(x) data.frame(y = 80, n = length(x)),
+               geom = "text", size =2.5) +
+  coord_cartesian(ylim = c(0, 100), expand = TRUE) +
+  ylab("Cu (ppm)") +
+  theme(axis.title.y = element_text(size = 14))
+Cu_bp_era_turb
+
+Ni_bp_era_turb <- ggplot(data = subset(df.proxy.prelim.eval, !is.na(Ni..ppm.)), aes(turbiditic..t.f., Ni..ppm., fill = geological.era)) +
+  theme_classic() +
+  geom_boxplot(width = 0.6, position = position_dodge(0.8), notch = FALSE, color = "black", outlier.shape = NA, linewidth = 0.65) +
+  scale_fill_manual(values = era_colors) +
+  stat_summary(aes(label = after_stat(paste0("(",n,")")), group = turbiditic..t.f.), 
+               fun.data = function(x) data.frame(y = 80, n = length(x)),
+               geom = "text", size =2.5) +
+  coord_cartesian(ylim = c(0, 100), expand = TRUE) +
+  ylab("Ni (ppm)") +
+  theme(axis.title.y = element_text(size = 14))
+Ni_bp_era_turb
+
+FePy_bp_era_turb <- ggplot(data = subset(df.proxy.prelim.eval, !is.na(Fe.py..wt..)), aes(turbiditic..t.f., Fe.py..wt.., fill = geological.era)) +
+  theme_classic() +
+  geom_boxplot(width = 0.6, position = position_dodge(0.8), notch = FALSE, color = "black", outlier.shape = NA, linewidth = 0.65) +
+  scale_fill_manual(values = era_colors) +
+  stat_summary(aes(label = after_stat(paste0("(",n,")")), group = turbiditic..t.f.), 
+               fun.data = function(x) data.frame(y = 1.3, n = length(x)),
+               geom = "text", size =2.5) +
+  coord_cartesian(ylim = c(0, 1.5), expand = TRUE) +
+  ylab("FePy (wt%)") +
+  theme(axis.title.y = element_text(size = 14))
+FePy_bp_era_turb
+
+P_bp_era_turb <- ggplot(data = subset(df.proxy.prelim.eval, !is.na(P..ppm.)), aes(turbiditic..t.f., P..ppm., fill = geological.era)) +
+  theme_classic() +
+  geom_boxplot(width = 0.6, position = position_dodge(0.8), notch = FALSE, color = "black", outlier.shape = NA, linewidth = 0.65) +
+  scale_fill_manual(values = era_colors) +
+  stat_summary(aes(label = after_stat(paste0("(",n,")")), group = turbiditic..t.f.), 
+               fun.data = function(x) data.frame(y = 1800, n = length(x)),
+               geom = "text", size =2.5) +
+  ylab("P (ppm)") +
+  theme(axis.title.y = element_text(size = 14)) +
+  xlab("Era") +
+  coord_cartesian(ylim = c(0, 2000), expand = TRUE)
+P_bp_era_turb
+
+# Make compilation plot
+bp_era_turb_comp <- ggarrange(
+  TOC_bp_era_turb + x_axis_blank + back_blank,
+  Cu_bp_era_turb +  x_axis_blank + back_blank,
+  Ni_bp_era_turb +  x_axis_blank + back_blank,
+  FePy_bp_era_turb +  x_axis_blank + back_blank,
+  P_bp_era_turb + back_blank + theme(axis.title.x = element_blank()),
+  nrow = 5, heights = c(1.5, 1.5, 1.5, 1.5, 1.5), common.legend = TRUE, align = "v"
+)
+
+bp_era_turb_comp
+
+ggsave(file.path(output_folder, "Fig_S9_Boxplots_turbidite_PreIllustrator.pdf"), bp_era_turb_comp, height = 11, width = 8)
+```
+
+```{r}
+stack_theme <- theme(axis.text = element_text(size = 5.4), 
+                  axis.title = element_text(size = 6.5),
+                  legend.title = element_text(size = 5),
+                  legend.text = element_text(size = 5),
+                  legend.key.size = unit(0.5, "line"),
+                  legend.box.spacing = unit(0.05, "cm"))
+
+era_stacked_comp <- ggarrange(
+  redox_stacked_plot_1 + stack_theme,
+  turb_stacked_plot_1 + stack_theme,
+  envir_stacked_plot_1 + stack_theme,
+  meta_stacked_plot_1 + stack_theme,
+  ncol = 2, nrow = 2, 
+  labels = "auto"
+)
+era_stacked_comp
+
+ggsave(file.path(output_folder, "Fig_S7_StackedBarPlot_Era.pdf"), era_stacked_comp, height = 6, width = 7, units = "in")
+ggsave(file.path(output_folder, "Fig_S7_StackedBarPlot_Era.png"), era_stacked_comp, height = 6, width = 7, units = "in", dpi = 600)
+
+```
+
+## 3.6) Check for redox trend using MoEF
+``` {r}
+# Define function for annotation of number of samples per bin
+get_box_counts <- function(x, ylim_max) {
+  return(data.frame(
+    y = (median(x) + 0.04 * ylim_max),
+    label = paste0("(", length(x), ")")
+  ))
+}
+
+df.proxy.prelim.eval$MoEF <- (df.proxy.prelim.eval$Mo..ppm./df.proxy.prelim.eval$Al..wt..)/0.1 # Mo ppm/Al wt% of PAAS from McLennan et al 1985
+
+df.proxy.prelim.eval <- df.proxy.prelim.eval %>%
+  mutate(redox_class_MoEF = ifelse(is.na(MoEF), 'no data',
+                              ifelse(MoEF <= 3, 'oxic',
+                                     ifelse(MoEF > 3 & MoEF <= 10, 'authigenic enrichment',
+                                            ifelse(MoEF > 10,'significant enrichment',
+                                                          'unclassified')))))
+
+TOC_bp_era_redox_MoEF <- ggplot(data = subset(df.proxy.prelim.eval, !is.na(TOC..wt..)), aes(redox_class_MoEF, TOC..wt.., fill = geological.era)) +
+  theme_classic() +
+  geom_boxplot(width = 0.6, position = position_dodge(0.8), notch = FALSE, color = "black", outlier.shape = NA, linewidth = 0.65) +
+  scale_fill_manual(values = era_colors) +
+   stat_summary(aes(label = after_stat(paste0("(",n,")")), group = redox_class_MoEF), 
+               fun.data = function(x) data.frame(y = 4.8, n = length(x)),
+               geom = "text", size =2.5) +
+  coord_cartesian(ylim = c(0, 5), expand = TRUE) +
+  labs(fill = "Geological Era") + ylab("TOC (wt%)") +
+  theme(axis.title.y = element_text(size = 14), legend.background = element_blank())
+TOC_bp_era_redox_MoEF
+
+Cu_bp_era_redox_MoEF <- ggplot(data = subset(df.proxy.prelim.eval, !is.na(Cu..ppm.)), aes(redox_class_MoEF, Cu..ppm., fill = geological.era)) +
+  theme_classic() +
+  geom_boxplot(width = 0.6, position = position_dodge(0.8), notch = FALSE, color = "black", outlier.shape = NA, linewidth = 0.65) +
+  scale_fill_manual(values = era_colors) +
+   stat_summary(aes(label = after_stat(paste0("(",n,")")), group = redox_class_MoEF), 
+               fun.data = function(x) data.frame(y = 85, n = length(x)),
+               geom = "text", size =2.5) +
+  coord_cartesian(ylim = c(0, 100), expand = TRUE) +
+  ylab("Cu (ppm)") +  
+  theme(axis.title.y = element_text(size = 14))
+Cu_bp_era_redox_MoEF
+
+Ni_bp_era_redox_MoEF <- ggplot(data = subset(df.proxy.prelim.eval, !is.na(Ni..ppm.)), aes(redox_class_MoEF, Ni..ppm., fill = geological.era)) +
+  theme_classic() +
+  geom_boxplot(width = 0.6, position = position_dodge(0.8), notch = FALSE, color = "black", outlier.shape = NA, linewidth = 0.65) +
+  scale_fill_manual(values = era_colors) +
+   stat_summary(aes(label = after_stat(paste0("(",n,")")), group = redox_class_MoEF), 
+               fun.data = function(x) data.frame(y = 85, n = length(x)),
+               geom = "text", size =2.5) +
+  coord_cartesian(ylim = c(0, 100), expand = TRUE) +
+  ylab("Ni (ppm)") +  
+  theme(axis.title.y = element_text(size = 14))
+Ni_bp_era_redox_MoEF
+
+FePy_bp_era_redox_MoEF <- ggplot(data = subset(df.proxy.prelim.eval, !is.na(Fe.py..wt..)), aes(redox_class_MoEF, Fe.py..wt.., fill = geological.era)) +
+  theme_classic() +
+  geom_boxplot(width = 0.6, position = position_dodge(0.8), notch = FALSE, color = "black", outlier.shape = NA, linewidth = 0.65) +
+  scale_fill_manual(values = era_colors) +
+   stat_summary(aes(label = after_stat(paste0("(",n,")")), group = redox_class_MoEF), 
+               fun.data = function(x) data.frame(y = 1.4, n = length(x)),
+               geom = "text", size =2.5) +
+  coord_cartesian(ylim = c(0, 1.5), expand = TRUE) +
+  ylab("FePy (wt%)") +  scale_x_discrete(drop = FALSE) +
+  theme(axis.title.y = element_text(size = 14))
+FePy_bp_era_redox_MoEF
+
+P_bp_era_redox_MoEF <- ggplot(data = subset(df.proxy.prelim.eval, !is.na(P..ppm.)), aes(redox_class_MoEF, P..ppm., fill = geological.era)) +
+  theme_classic() +
+  geom_boxplot(width = 0.6, position = position_dodge(0.8), notch = FALSE, color = "black", outlier.shape = NA, linewidth = 0.65) +
+  scale_fill_manual(values = era_colors) + 
+   stat_summary(aes(label = after_stat(paste0("(",n,")")), group = redox_class_MoEF), 
+               fun.data = function(x) data.frame(y = 1800, n = length(x)),
+               geom = "text", size =2.5) +
+  xlab("Redox Classification") + ylab("P (ppm)") +
+  theme(axis.title.y = element_text(size = 14)) +
+  coord_cartesian(ylim = c(0, 2000), expand = TRUE)
+P_bp_era_redox_MoEF
+
+# Make compilation plot
+bp_era_redox_MoEF_comp <- ggarrange(
+  TOC_bp_era_redox_MoEF + theme(
+    axis.text.x = element_blank(),
+    axis.ticks.x = element_blank(),
+    axis.title.x = element_blank(),
+    plot.background = element_blank(),
+    panel.background = element_blank()
+  ),
+  Cu_bp_era_redox_MoEF + theme(
+    axis.text.x = element_blank(),
+    axis.ticks.x = element_blank(),
+    axis.title.x = element_blank(),
+    plot.background = element_blank(),
+    panel.background = element_blank()
+  ),
+  Ni_bp_era_redox_MoEF + theme(
+    axis.text.x = element_blank(),
+    axis.ticks.x = element_blank(),
+    axis.title.x = element_blank(),
+    plot.background = element_blank(),
+    panel.background = element_blank()
+  ),
+  FePy_bp_era_redox_MoEF + theme(
+    axis.text.x = element_blank(),
+    axis.ticks.x = element_blank(),
+    axis.title.x = element_blank(),
+    plot.background = element_blank(),
+    panel.background = element_blank()
+  ),
+  P_bp_era_redox_MoEF + theme(
+    plot.background = element_blank(),
+    panel.background = element_blank(),
+    legend.background = element_blank()
+  ),
+  nrow = 5, heights = c(1.5, 1.5, 1.5, 1.5, 1.5), common.legend = TRUE, align = "v"
+)
+bp_era_redox_MoEF_comp
+
+ggsave(file.path(output_folder, "Boxplots Comp-Eras_Redox_MoEF_reverse.pdf"), bp_era_redox_MoEF_comp, height = 11, width = 8)
+
+FePy_bp_era_redox_MoEF_no_enrich <- ggplot(data = subset(df.proxy.prelim.eval, 
+                                                         !is.na(Fe.py..wt..) & redox_class_MoEF == 'oxic'), 
+                                           aes(geological.era, Fe.py..wt.., group = geological.era)) +
+  theme_classic() +
+  geom_boxplot(width = 0.8, position = position_dodge(0.8), notch = FALSE, color = "black", outlier.shape = NA, linewidth = 0.65, fill = variable_colors['FePy']) +
+  stat_summary(fun.data = function(x) get_box_counts(x, ylim_max = 1.5), geom = "text", size = 2.2) +
+  stat_summary(fun = median, geom = "text", aes(label = after_stat(round(y, 2))), size = 2.2, vjust = -0.5) +
+  coord_cartesian(ylim = c(0, 1.5), expand = TRUE) +
+  ylab("FePy (wt%)") + 
+  xlab("Era") +scale_x_discrete(drop = FALSE) +
+  ggtitle("MoEF < 3") +
+  theme(axis.title.y = element_text(size = 8), axis.text.x = element_text(angle = -35, hjust = 0), plot.title = element_text(size = 8.5))
+FePy_bp_era_redox_MoEF_no_enrich
+
+FePy_bp_era_redox_MoEF_enrich <- ggplot(data = subset(df.proxy.prelim.eval, 
+                                                         !is.na(Fe.py..wt..) & MoEF < 10), 
+                                           aes(geological.era, Fe.py..wt.., group = geological.era)) +
+  theme_classic() +
+  geom_boxplot(width = 0.8, position = position_dodge(0.8), notch = FALSE, color = "black", outlier.shape = NA, linewidth = 0.65, fill = variable_colors['FePy']) +
+  stat_summary(fun.data = function(x) get_box_counts(x, ylim_max = 1.5), geom = "text", size = 2.2) +
+  stat_summary(fun = median, geom = "text", aes(label = after_stat(round(y, 2))), size = 2.2, vjust = -0.5) +
+  coord_cartesian(ylim = c(0, 1.5), expand = TRUE) +
+  ylab("FePy (wt%)") + 
+  ggtitle("MoEF < 10") +
+  xlab("Era") +scale_x_discrete(drop = FALSE) +
+  theme(axis.title.y = element_text(size = 8), axis.text.x = element_text(angle = -35, hjust = 0), plot.title = element_text(size = 8.5))
+FePy_bp_era_redox_MoEF_enrich
+
+FePy_bp_era_redox_MoEF_sig_enrich <- ggplot(data = subset(df.proxy.prelim.eval, 
+                                                         !is.na(Fe.py..wt..) & redox_class_MoEF == 'significant enrichment'), 
+                                           aes(geological.era, Fe.py..wt.., group = geological.era)) +
+  theme_classic() +
+  geom_boxplot(width = 0.8, position = position_dodge(0.8), notch = FALSE, color = "black", outlier.shape = NA, linewidth = 0.65, fill = variable_colors['FePy']) +
+  stat_summary(fun.data = function(x) get_box_counts(x, ylim_max = 1.5), geom = "text", size = 2.2) +
+  stat_summary(fun = median, geom = "text", aes(label = after_stat(round(y, 2))), size = 2.2, vjust = -0.5) +
+  coord_cartesian(ylim = c(0, 1.5), expand = TRUE) +
+  ylab("FePy (wt%)") + 
+  xlab("Era") +scale_x_discrete(drop = FALSE) +
+  ggtitle("MoEF > 10") + 
+theme(axis.title.y = element_text(size = 8), axis.text.x = element_text(angle = -35, hjust = 0), plot.title = element_text(size = 8.5))
+FePy_bp_era_redox_MoEF_sig_enrich
+
+FePy_bp_era_redox_FeT <- ggplot(data = subset(df.proxy.prelim.eval, 
+                                                         !is.na(Fe.py..wt..) & Fe..wt.. > 2), 
+                                           aes(geological.era, Fe.py..wt.., group = geological.era)) +
+  theme_classic() +
+  geom_boxplot(width = 0.8, position = position_dodge(0.8), notch = FALSE, color = "black", outlier.shape = NA, linewidth = 0.65, fill = variable_colors['FePy']) +
+  stat_summary(fun.data = function(x) get_box_counts(x, ylim_max = 1.5), geom = "text", size = 2.2) +
+  stat_summary(fun = median, geom = "text", aes(label = after_stat(round(y, 2))), size = 2.2, vjust = -0.5) +
+  coord_cartesian(ylim = c(0, 1.5), expand = TRUE) +
+  ylab("FePy (wt%)") + 
+  scale_x_discrete(drop = FALSE) +
+  ggtitle("FeT > 2 wt%") +
+  theme(axis.title.y = element_text(size = 8), axis.text.x = element_text(angle = -35, hjust = 0), plot.title = element_text(size = 8.5)) 
+FePy_bp_era_redox_FeT
+
+FePy_MoEF_comp <- ggarrange(FePy_bp_era_redox_MoEF_no_enrich + theme(axis.title.x = element_blank(), 
+                                                                     plot.margin = margin(t = 2, r = 15)),
+                            FePy_bp_era_redox_MoEF_enrich + theme(axis.title.x = element_blank(), 
+                                                                     plot.margin = margin(t = 2, r = 15)),
+                            FePy_bp_era_redox_FeT + theme(axis.title.x = element_blank(), 
+                                                                     plot.margin = margin(t = 2, r = 15)),
+                            ncol = 3,
+                            labels = 'auto', vjust = 1.1)
+FePy_MoEF_comp
+
+ggsave(file.path(output_folder, "Fig_S14_FePy_Filtering_Test.pdf"), FePy_MoEF_comp, height = 5, width = 6)
+ggsave(file.path(output_folder, "Fig_S14_FePy_Filtering_Test.png"), FePy_MoEF_comp, height = 5, width = 6, dpi = 600)
+```
+
+# 4) Check for relationship between number of units and number of samples per bin vs value
+```{r, sampling bias}
+time_bin_colors <- paletteer_c("viridis::viridis", n = 22)
+
+num_var_of_interest <- c("TOC..wt..", "Cu..ppm.", "Ni..ppm.", "Fe.py..wt..", "P..ppm.")
+
+var_labels <- c("TOC..wt.." = "TOC (wt%)",
+                "Cu..ppm." = "Cu (ppm)",
+                "Ni..ppm." = "Ni (ppm)",
+                "Fe.py..wt.." = "FePy (wt%)",
+                "P..ppm." = "P (ppm)")
+
+# Proxy vs Number of Formations grouped by Time Bin
+sampling_bias_plots <- function(var_name, data, group_var, x_var,
+                                x_label, color_palette, file_suffix, n_col_leg, leg_title) {
+  
+  var_label <- var_labels[var_name]
+  
+  summary_df <- data %>%
+    filter(!is.na(.data[[var_name]])) %>%
+    group_by(.data[[group_var]]) %>%
+    summarise(
+      mean_value = mean(.data[[var_name]], na.rm = TRUE),
+      median_value = median(.data[[var_name]], na.rm = TRUE),
+      n_formations = n_distinct(stratigraphic.unit),
+      n_samples = sum(!is.na(.data[[var_name]])),
+      .groups = "drop"
+    ) %>%
+    mutate(across(all_of(group_var), as.factor))
+
+  one_plot <- function(calc_stat) {
+    y_var <- paste0(calc_stat, "_value")
+
+    p <- ggplot(summary_df, aes(x = .data[[x_var]], y = .data[[y_var]])) +
+      geom_point(aes(color = .data[[group_var]]), size = 1) +
+      scale_color_manual(values = color_palette) +
+      guides(color = guide_legend(ncol = n_col_leg)) +
+      geom_smooth(method = "lm", se = FALSE, linetype = "dashed", color = "black", aes(group = 1)) +
+      stat_regline_equation(aes(label = paste(..eq.label.., ..rr.label.., sep = "~~~"), group = 1),
+        formula = y ~ x, size = 2.5
+      ) +
+      stat_fit_glance(
+        method = "lm", method.args = list(formula = y ~ x),
+        aes(label = paste("P =", signif(..p.value.., digits = 3))),
+        size = 2.5
+      ) +
+      labs(
+        title = "",
+        x = x_label,
+        y = paste(calc_stat, var_label),
+        color = leg_title) +
+      theme_classic() +
+      theme(axis.text = element_text(size = 6),
+            axis.title = element_text(size = 7),
+            legend.text = element_text(size = 6),
+            legend.title = element_text(size = 7),
+            legend.key.height = unit(0.1, 'lines'),
+            legend.spacing.y = unit(0.001, 'lines'),
+            title = element_blank(),
+            plot.margin = unit(c(0.05,0.2,0.05,0.2), 'in'))
+
+    return(p)
+  }
+  list(
+    mean_plot = one_plot("mean"),
+    median_plot = one_plot("median")
+  )
+}
+
+# Function to make and save plots
+make_save_summary_plots <- function(vars, data, group_var, x_var,
+                                    x_label, color_palette, filename, n_col_leg, leg_title) {
+  all_plots <- purrr::map(vars, ~ sampling_bias_plots(
+    .x, data, group_var, x_var, x_label, color_palette, filename, n_col_leg, leg_title
+  ))
+  names(all_plots) <- vars
+
+  flat_plots <- unlist(all_plots, recursive = FALSE)
+
+  plot_grid <- ggarrange(
+    plotlist = flat_plots,
+    ncol = 2,
+    nrow = ceiling(length(flat_plots) / 2),
+    common.legend = TRUE,
+    legend = "bottom",
+    labels = "auto", label.y = 1
+  )
+
+  ggsave(file.path(output_folder, filename),
+    plot_grid,
+    width = 7, height = 6.6, units = "in"
+  )
+}
+
+# Run functions to make plots
+make_save_summary_plots(
+  vars = num_var_of_interest,
+  data = df.proxy.prelim.eval,
+  group_var = "time.bin",
+  x_var = "n_formations",
+  x_label = "Number of Geological Units per Time Bin",
+  color_palette = time_bin_colors,
+  filename = "Fig_S3_SamplingBias_Formations_TimeBin.png",
+  n_col_leg = 12,
+  leg_title = "Time Bin"
+)
+
+make_save_summary_plots(
+  vars = num_var_of_interest,
+  data = df.proxy.prelim.eval,
+  group_var = "geological.period",
+  x_var = "n_formations",
+  x_label = "Number of Geological Units per Period",
+  color_palette = period_colors,
+  filename = "SamplingBias_Formations_Period.pdf",
+  n_col_leg = 6,
+  leg_title = "Period"
+)
+
+make_save_summary_plots(
+  vars = num_var_of_interest,
+  data = df.proxy.prelim.eval,
+  group_var = "geological.era",
+  x_var = "n_formations",
+  x_label = "Number of Geological Units per Era",
+  color_palette = era_colors,
+  filename = "SamplingBias_Formations_Era.pdf",
+  n_col_leg = 4,
+  leg_title = "Era"
+)
+
+make_save_summary_plots(
+  vars = num_var_of_interest,
+  data = df.proxy.prelim.eval,
+  group_var = "time.bin",
+  x_var = "n_samples",
+  x_label = "Number of Samples per Time Bin",
+  color_palette = time_bin_colors,
+  filename = "Fig_S2_SamplingBias_Samples_TimeBin.png", 
+  n_col_leg = 12,
+  leg_title = "Time Bin"
+)
+
+make_save_summary_plots(
+  vars = num_var_of_interest,
+  data = df.proxy.prelim.eval,
+  group_var = "geological.period",
+  x_var = "n_samples",
+  x_label = "Number of Samples per Period",
+  color_palette = period_colors,
+  filename = "SamplingBias_Samples_Period.pdf", 
+  n_col_leg = 6,
+  leg_title = "Period"
+)
+
+make_save_summary_plots(
+  vars = num_var_of_interest,
+  data = df.proxy.prelim.eval,
+  group_var = "geological.era",
+  x_var = "n_samples",
+  x_label = "Number of Samples per Era",
+  color_palette = era_colors,
+  filename = "SamplingBias_Samples_Era.pdf",
+  n_col_leg = 4,
+  leg_title = "Era"
+)
+```
+
+
+# 5) Plot boxplot distributions of raw data with statistics
+## 5.1) Generate dataframes
+The dataframe with all of the raw data of interest is df.shale.proxy. For the future bootstrap analyses, all samples must have an age, lat/lon, and proxy of interest data. The df.shale.proxy is already filtered so that all samples contain age and lat/lon data. However, there are different amounts of samples with data or NA values for each proxy.
+```{r, echo=FALSE, results='hide', message=FALSE}
+# Check that filtering worked and no samples without age or spatial data remain in df.shale.proxy
+any(is.na(df.shale.proxy[, c("interpreted.age", "site.latitude", "site.longitude")])) # If FALSE is returned, no NA's remain in age or lat/long columns
+
+# Make a table with how many values and NA's are in df per column (proxy)
+na_count <- sapply(df.shale.proxy, function(x) sum(is.na(x)))
+value_count <- sapply(df.shale.proxy, function(x) sum(!is.na(x)))
+
+counts_table <- data.frame(NA_Count = na_count, Values = value_count)
+counts_table
+
+strat_unit <- unique(df.shale.proxy$stratigraphic.unit)
+strat_unit_count <- length(strat_unit)
+```
+
+Now, we will make separate dataframes that only include samples with data for the proxy of interest. Name format will be df.proxy.X where X is the element of interest. 
+```{r, echo=FALSE, results='hide', message=FALSE}
+# TOC
+df.proxy.TOC <- filter(df.shale.proxy, !is.na(TOC..wt..))
+Mean10_TOC <- mean(df.proxy.TOC$TOC..wt..[df.proxy.TOC$TOC..wt.. >= quantile(df.proxy.TOC$TOC..wt.., 0.90)], na.rm = TRUE)
+nrow(df.proxy.TOC)
+counts_table["TOC..wt..", "Values"] # check that these numbers are the same, this is the number of samples with values per column from above
+
+# Ni
+df.proxy.Ni <- filter(df.shale.proxy, !is.na(Ni..ppm.))
+Mean10_Ni <- mean(df.proxy.Ni$Ni..ppm.[df.proxy.Ni$Ni..ppm. >= quantile(df.proxy.Ni$Ni..ppm., 0.90)], na.rm = TRUE)
+nrow(df.proxy.Ni)
+counts_table["Ni..ppm.", "Values"]
+
+# Cu
+df.proxy.Cu <- filter(df.shale.proxy, !is.na(Cu..ppm.))
+Mean10_Cu <- mean(df.proxy.Cu$Cu..ppm.[df.proxy.Cu$Cu..ppm. >= quantile(df.proxy.Cu$Cu..ppm., 0.90)], na.rm = TRUE)
+nrow(df.proxy.Cu)
+counts_table["Cu..ppm.", "Values"]
+
+# P
+df.proxy.P <- filter(df.shale.proxy, !is.na(P..ppm.))
+Mean10_P <- mean(df.proxy.P$P..ppm.[df.proxy.P$P..ppm. >= quantile(df.proxy.P$P..ppm., 0.90)], na.rm = TRUE)
+nrow(df.proxy.P)
+counts_table["P..ppm.", "Values"]
+
+# Fe.py
+df.proxy.FePy <- filter(df.shale.proxy, Fe.py.FeHR < 0.6) # only selects FePy data from samples with FePy/FeHR < 0.6
+Mean10_FePy <- mean(df.proxy.FePy$Fe.py..wt..[df.proxy.FePy$Fe.py..wt.. >= quantile(df.proxy.FePy$Fe.py..wt.., 0.90)], na.rm = TRUE)
+nrow(df.proxy.FePy)
+sum(df.shale.proxy$Fe.py.FeHR < 0.6, na.rm = TRUE) 
+
+# Fe.py.all
+df.proxy.FePy.all <- filter(df.shale.proxy, !is.na(Fe.py..wt..))
+Mean10_FePy.all <- mean(df.proxy.FePy$Fe.py..wt..[df.proxy.FePy$Fe.py..wt.. >= quantile(df.proxy.FePy$Fe.py..wt.., 0.90)], na.rm = TRUE)
+nrow(df.proxy.FePy.all)
+
+# Zn (for supplement)
+df.proxy.Zn <- filter(df.shale.proxy, !is.na(Zn..ppm.))
+Mean10_Zn <- mean(df.proxy.P$P..ppm.[df.proxy.Zn$Zn..ppm. >= quantile(df.proxy.Zn$Zn..ppm., 0.90)], na.rm = TRUE)
+nrow(df.proxy.Zn)
+counts_table["Zn..ppm.", "Values"]
+```
+
+## 5.2) Boxplots binned by era 
+```{r}
+# Generate boxplots by era
+TOC_bp_era_raw <- ggplot(df.proxy.TOC, aes(geological.era, TOC..wt.., group = geological.era)) +
+  theme_classic() +
+  geom_boxplot(width = 0.9, lwd = 0.2, position = position_dodge(width = 0.5), notch = TRUE, fill = variable_colors["TOC"], color = "black", outlier.shape = NA) +
+  coord_cartesian(ylim = c(0, 5), expand = TRUE) +
+  ylab("TOC (wt%)") +
+  stat_summary(fun.data = function(x) get_box_counts(x, ylim_max = 5), geom = "text", size = 2) +
+  theme(axis.title.y = element_text(size = 7), axis.text.y = element_text(size = 5))
+TOC_bp_era_raw
+
+df.proxy.TOC %>%
+  group_by(geological.era) %>%
+  summarise(count = length(na.omit(TOC..wt..)))
+
+Cu_bp_era_raw <- ggplot(df.proxy.Cu, aes(geological.era, Cu..ppm., group = geological.era)) +
+  theme_classic() +
+  geom_boxplot(width = 0.9, lwd = 0.2, position = position_dodge(0.5), notch = TRUE, fill = variable_colors["Cu"], color = "black", outlier.shape = NA) +
+  coord_cartesian(ylim = c(0, 100), expand = TRUE) +
+  ylab("Cu (ppm)") +
+  stat_summary(fun.data = function(x) get_box_counts(x, ylim_max = 100), geom = "text", size = 2) +
+  theme(axis.title.y = element_text(size = 7), axis.text.y = element_text(size = 5))
+Cu_bp_era_raw
+
+Ni_bp_era_raw <- ggplot(df.proxy.Ni, aes(geological.era, Ni..ppm., group = geological.era)) +
+  theme_classic() +
+  geom_boxplot(width = 0.9, lwd = 0.2, position = position_dodge(0.5), notch = TRUE, fill = variable_colors["Ni"], color = "black", outlier.shape = NA) +
+  coord_cartesian(ylim = c(0, 100), expand = TRUE) +
+  ylab("Ni (ppm)") +
+  stat_summary(fun.data = function(x) get_box_counts(x, ylim_max = 100), geom = "text", size = 2) +
+  theme(axis.title.y = element_text(size = 7), axis.text.y = element_text(size = 5))
+
+Ni_bp_era_raw
+
+FePy_bp_era_raw <- ggplot(df.proxy.FePy, aes(geological.era, Fe.py..wt.., group = geological.era)) +
+  theme_classic() +
+  geom_boxplot(width = 0.9, lwd = 0.2, position = position_dodge(0.5), notch = TRUE, fill = variable_colors["FePy"], color = "black", outlier.shape = NA) +
+  coord_cartesian(ylim = c(0, 1.5), expand = TRUE) +
+  ylab("FePy (wt%)") +
+  stat_summary(fun.data = function(x) get_box_counts(x, ylim_max = 1.5), geom = "text", size = 2) +
+ theme(axis.title.y = element_text(size = 7), axis.text.y = element_text(size = 5))
+FePy_bp_era_raw
+
+P_bp_era_raw <- ggplot(df.proxy.P, aes(geological.era, P..ppm., group = geological.era)) +
+  theme_classic() +
+  geom_boxplot(width = 0.9, lwd = 0.2, position = position_dodge(0.5), notch = TRUE, fill = variable_colors["P"], color = "black", outlier.shape = NA) +
+  ylab("P (ppm)") +
+  stat_summary(fun.data = function(x) get_box_counts(x, ylim_max = 2000), geom = "text", size = 2) +
+  theme(axis.title.y = element_text(size = 7), axis.text.y = element_text(size = 5), axis.text.x = element_text(angle = -25, hjust = 0, size = 7, color = 'black'), axis.title.x = element_blank()) +
+  coord_cartesian(ylim = c(0, 2000), expand = TRUE)
+P_bp_era_raw
+
+# Make compilation plot
+bp_era_raw_compilation <- ggarrange2(
+  TOC_bp_era_raw +  x_axis_blank + back_blank,
+  Cu_bp_era_raw +  x_axis_blank + back_blank,
+  Ni_bp_era_raw +  x_axis_blank + back_blank,
+  FePy_bp_era_raw +  x_axis_blank + back_blank,
+  P_bp_era_raw + back_blank,
+  nrow = 5, heights = c(1.5, 1.5, 1.5, 1.5, 1.5)
+)
+
+bp_era_raw_compilation
+
+ggsave(file.path(output_folder, "Raw Boxplots Comp-Eras.pdf"), bp_era_raw_compilation, height = 10, width = 3.5)
+
+Zn_bp_era_raw <- ggplot(df.proxy.Zn, aes(geological.era, Zn..ppm., group = geological.era)) +
+  theme_classic() +
+  geom_boxplot(width = 0.9, lwd = 0.2, position = position_dodge(0.5), notch = TRUE, fill = 'lightgrey' , color = "black", outlier.shape = NA) +
+  coord_cartesian(ylim = c(0, 180), expand = TRUE) +
+  ylab("Zn (ppm)") +
+  stat_summary(fun.data = function(x) get_box_counts(x, ylim_max = 100), geom = "text", size = 2) +
+  theme(axis.title.y = element_text(size = 7), axis.text.y = element_text(size = 5))
+
+Zn_bp_era_raw
+```
+
+## 5.3) Plot raw data as boxplots binned by period
+```{r}
+# BP's by period
+TOC_bp_period_raw <- ggplot(df.proxy.TOC, aes(geological.period, TOC..wt.., group = geological.period)) +
+  theme_classic() +
+  geom_boxplot(notch = TRUE, fill = variable_colors["TOC"], color = "black", outlier.shape = NA, linewidth = 0.65) +
+  coord_cartesian(ylim = c(0, 8), expand = TRUE) +
+  theme(axis.title.y = element_text(size = 14)) +
+  stat_summary(fun.data = function(x) get_box_counts(x, ylim_max = 8), geom = "text", size = 2.5) +
+  ylab("TOC (wt%)")
+
+TOC_bp_period_raw
+
+Cu_bp_period_raw <- ggplot(df.proxy.Cu, aes(geological.period, Cu..ppm., group = geological.period)) +
+  theme_classic() +
+  geom_boxplot(notch = TRUE, fill = variable_colors["Cu"], color = "black", outlier.shape = NA, linewidth = 0.65) +
+  coord_cartesian(ylim = c(0, 100), expand = TRUE) +
+  theme(axis.title.y = element_text(size = 14)) +
+  stat_summary(fun.data = function(x) get_box_counts(x, ylim_max = 100), geom = "text", size = 2.5) +
+  ylab("Cu (ppm)")
+
+Cu_bp_period_raw
+
+Ni_bp_period_raw <- ggplot(df.proxy.Ni, aes(geological.period, Ni..ppm., group = geological.period)) +
+  theme_classic() +
+  geom_boxplot(notch = TRUE, fill = variable_colors["Ni"], color = "black", outlier.shape = NA, linewidth = 0.65) +
+  coord_cartesian(ylim = c(0, 100), expand = TRUE) +
+  theme(axis.title.y = element_text(size = 14)) +
+  stat_summary(fun.data = function(x) get_box_counts(x, ylim_max = 100), geom = "text", size = 2.5) +
+  ylab("Ni (ppm)")
+
+Ni_bp_period_raw
+
+FePy_bp_period_raw <- ggplot(df.proxy.FePy, aes(geological.period, Fe.py..wt.., group = geological.period)) +
+  theme_classic() +
+  geom_boxplot(notch = TRUE, fill = variable_colors["FePy"], color = "black", outlier.shape = NA, linewidth = 0.65) +
+  coord_cartesian(ylim = c(0, 1), expand = TRUE) +
+  theme(axis.title.y = element_text(size = 14)) +
+  stat_summary(fun.data = function(x) get_box_counts(x, ylim_max = 1.5), geom = "text", size = 2.5) +
+  ylab("FePy (wt%)")
+
+FePy_bp_period_raw
+
+P_bp_period_raw <- ggplot(df.proxy.P, aes(geological.period, P..ppm., group = geological.period)) +
+  theme_classic() +
+  geom_boxplot(notch = TRUE, fill = variable_colors["P"], color = "black", outlier.shape = NA, linewidth = 0.65) +
+  coord_cartesian(ylim = c(0, 2000), expand = TRUE) +
+  theme(axis.title.y = element_text(size = 14), axis.text.x = element_text(angle = -25, hjust = 0)) +
+  stat_summary(fun.data = function(x) get_box_counts(x, ylim_max = 2000), geom = "text", size = 2.5) +
+  ylab("P (ppm)") +
+  xlab("Period")
+
+P_bp_period_raw
+
+bp_period_raw_compilation <- ggarrange(
+  TOC_bp_period_raw + x_axis_blank + back_blank,
+  Cu_bp_period_raw +  x_axis_blank + back_blank,
+  Ni_bp_period_raw +  x_axis_blank + back_blank,
+  FePy_bp_period_raw + x_axis_blank + back_blank,
+  P_bp_period_raw + back_blank,
+  labels = "auto",
+  nrow = 5, heights = c(1.5, 1.5, 1.5, 1.5, 2.1),
+  align = 'v'
+)
+bp_period_raw_compilation
+
+ggsave(file.path(output_folder, "Fig_S5_Period_Boxplots.pdf"), bp_period_raw_compilation, height = 11, width = 7)
+ggsave(file.path(output_folder, "Fig_S5_Period_Boxplots.png"), bp_period_raw_compilation, height = 11, width = 7, dpi = 600)
+
+
+Zn_bp_period_raw <- ggplot(df.proxy.Zn, aes(geological.period, Zn..ppm., group = geological.period)) +
+  theme_classic() +
+  geom_boxplot(width = 0.9, lwd = 0.2, position = position_dodge(0.5), notch = TRUE, fill = 'lightgrey' , color = "black", outlier.shape = NA) +
+  coord_cartesian(ylim = c(0, 150), expand = TRUE) +
+  ylab("Zn (ppm)") +
+  stat_summary(fun.data = function(x) get_box_counts(x, ylim_max = 100), geom = "text", size = 2) +
+  theme(axis.title.y = element_text(size = 7), axis.text.y = element_text(size = 5))
+
+Zn_bp_period_raw
+```
+
+
+## 5.4) Test for normality with QQ plot
+```{r}
+qq_plot_TOC <- ggplot(df.proxy.TOC, aes(sample = TOC..wt..)) +
+  stat_qq() +  
+  stat_qq_line() +
+  labs(x = "Theoretical Quantiles",
+       y = "Sample Quantiles",
+       title = "TOC (wt%)")
+qq_plot_TOC
+
+qq_plot_Ni <- ggplot(df.proxy.Ni, aes(sample = Ni..ppm.)) +
+  stat_qq() +  
+  stat_qq_line() +
+  labs(x = "Theoretical Quantiles",
+       y = "Sample Quantiles",
+       title = "Ni (ppm)")
+qq_plot_Ni
+
+qq_plot_Cu <- ggplot(df.proxy.Cu, aes(sample = Cu..ppm.)) +
+  stat_qq() +  
+  stat_qq_line() +
+  labs(x = "Theoretical Quantiles",
+       y = "Sample Quantiles",
+       title = "Cu (ppm)")
+qq_plot_Cu
+
+qq_plot_P <- ggplot(df.proxy.P, aes(sample = P..ppm.)) +
+  stat_qq() +  
+  stat_qq_line() +
+  labs(x = "Theoretical Quantiles",
+       y = "Sample Quantiles", 
+       title = "P (ppm)")
+qq_plot_P
+
+qq_plot_FePy <- ggplot(df.proxy.FePy, aes(sample = Fe.py..wt..)) +
+  stat_qq() +  
+  stat_qq_line() +
+  labs(x = "Theoretical Quantiles",
+       y = "Sample Quantiles",
+       title = "FePy (wt%)")
+qq_plot_FePy
+
+qq_plot_Zn <- ggplot(df.proxy.Zn, aes(sample = Zn..ppm.)) +
+  stat_qq() +  
+  stat_qq_line() +
+  labs(x = "Theoretical Quantiles",
+       y = "Sample Quantiles",
+       title = "Zn (ppm)")
+qq_plot_Zn
+```
+
+## 5.4) Kruskal test statistics on eras bp
+```{r}
+TOC_kruskal_result <-kruskal.test(TOC..wt.. ~ geological.era, data = df.proxy.TOC)
+TOC_kruskal_result
+
+FePy_kruskal_result <- kruskal.test(Fe.py..wt.. ~ geological.era, data = df.proxy.FePy)
+FePy_kruskal_result
+
+Cu_kruskal_result <- kruskal.test(Cu..ppm. ~ geological.era, data = df.proxy.Cu)
+Cu_kruskal_result
+
+Ni_kruskal_result <- kruskal.test(Ni..ppm. ~ geological.era, data = df.proxy.Ni)
+Ni_kruskal_result
+
+P_kruskal_result <- kruskal.test(P..ppm. ~ geological.era, data = df.proxy.P)
+P_kruskal_result
+
+Zn_kruskal_result <- kruskal.test(Zn..ppm. ~ geological.era, data = df.proxy.Zn)
+Zn_kruskal_result
+
+kruskal_results_table <- do.call(rbind, list(
+  TOC = TOC_kruskal_result,
+  Cu = Cu_kruskal_result,
+  Ni = Ni_kruskal_result,
+  FePy = FePy_kruskal_result,
+  P = P_kruskal_result,
+  Zn = Zn_kruskal_result
+))
+kruskal_results_table
+# All were significant, proceed to post-hoc test for all groups
+```
+
+## 5.6) Eras BP with stats
+```{r}
+# Perform pairwise comparisons for each combination of geological.era using Dunn test
+# bonferroni correction used because it is the most stringent and small number of comparisons
+
+## TOC
+TOC_dunn_result_eras <- as.data.frame(dunn_test(df.proxy.TOC, TOC..wt.. ~ geological.era,
+  p.adjust.method = "bonferroni",
+  detailed = FALSE
+))
+TOC_dunn_result_eras$comparison <- paste(TOC_dunn_result_eras$group1,
+  TOC_dunn_result_eras$group2,
+  sep = "-"
+)
+TOC_cld_era <- cldList(p.adj ~ comparison,
+  data = TOC_dunn_result_eras,
+  threshold = 0.05
+)
+colnames(TOC_cld_era)[1] <- "geological.era"
+
+TOC_q3_df <- df.proxy.TOC %>%
+  group_by(geological.era) %>%
+  summarise(Q3 = quantile(TOC..wt.., 0.75), .groups = "drop")
+
+TOC_cld_era <- left_join(TOC_cld_era, TOC_q3_df, by = "geological.era")
+TOC_cld_era
+
+## FePy
+FePy_dunn_result_eras <- as.data.frame(dunn_test(df.proxy.FePy, Fe.py..wt.. ~ geological.era,
+  p.adjust.method = "bonferroni",
+  detailed = FALSE
+))
+FePy_dunn_result_eras$comparison <- paste(FePy_dunn_result_eras$group1,
+  FePy_dunn_result_eras$group2,
+  sep = "-"
+)
+FePy_cld_era <- cldList(p.adj ~ comparison,
+  data = FePy_dunn_result_eras,
+  threshold = 0.05
+)
+colnames(FePy_cld_era)[1] <- "geological.era"
+FePy_q3_df <- df.proxy.FePy %>%
+  group_by(geological.era) %>%
+  summarise(Q3 = quantile(Fe.py..wt.., 0.75), .groups = "drop")
+
+FePy_cld_era <- left_join(FePy_cld_era, FePy_q3_df, by = "geological.era")
+FePy_cld_era
+
+## Cu
+Cu_dunn_result_eras <- as.data.frame(dunn_test(df.proxy.Cu, Cu..ppm. ~ geological.era,
+  p.adjust.method = "bonferroni",
+  detailed = FALSE
+))
+Cu_dunn_result_eras$comparison <- paste(Cu_dunn_result_eras$group1,
+  Cu_dunn_result_eras$group2,
+  sep = "-"
+)
+Cu_cld_era <- cldList(p.adj ~ comparison,
+  data = Cu_dunn_result_eras,
+  threshold = 0.05
+)
+colnames(Cu_cld_era)[1] <- "geological.era"
+Cu_q3_df <- df.proxy.Cu %>%
+  group_by(geological.era) %>%
+  summarise(Q3 = quantile(Cu..ppm., 0.75), .groups = "drop")
+
+Cu_cld_era <- left_join(Cu_cld_era, Cu_q3_df, by = "geological.era")
+Cu_cld_era
+
+## Ni
+Ni_dunn_result_eras <- as.data.frame(dunn_test(df.proxy.Ni, Ni..ppm. ~ geological.era,
+  p.adjust.method = "bonferroni",
+  detailed = FALSE
+))
+Ni_dunn_result_eras$comparison <- paste(Ni_dunn_result_eras$group1,
+  Ni_dunn_result_eras$group2,
+  sep = "-"
+)
+Ni_cld_era <- cldList(p.adj ~ comparison,
+  data = Ni_dunn_result_eras,
+  threshold = 0.05
+)
+
+colnames(Ni_cld_era)[1] <- "geological.era"
+Ni_q3_df <- df.proxy.Ni %>%
+  group_by(geological.era) %>%
+  summarise(Q3 = quantile(Ni..ppm., 0.75), .groups = "drop")
+
+Ni_cld_era <- left_join(Ni_cld_era, Ni_q3_df, by = "geological.era")
+Ni_cld_era
+
+
+## P
+P_dunn_result_eras <- as.data.frame(dunn_test(df.proxy.P, P..ppm. ~ geological.era,
+  p.adjust.method = "bonferroni",
+  detailed = FALSE
+))
+P_dunn_result_eras$comparison <- paste(P_dunn_result_eras$group1,
+  P_dunn_result_eras$group2,
+  sep = "-"
+)
+P_cld_era <- cldList(p.adj ~ comparison,
+  data = P_dunn_result_eras,
+  threshold = 0.05
+)
+colnames(P_cld_era)[1] <- "geological.era"
+P_cld_era
+
+P_q3_df <- df.proxy.P %>%
+  group_by(geological.era) %>%
+  summarise(Q3 = quantile(P..ppm., 0.75), .groups = "drop")
+
+P_cld_era <- left_join(P_cld_era, P_q3_df, by = "geological.era")
+P_cld_era
+
+
+## Zn
+Zn_dunn_result_eras <- as.data.frame(dunn_test(df.proxy.Zn, Zn..ppm. ~ geological.era,
+  p.adjust.method = "bonferroni",
+  detailed = FALSE
+))
+Zn_dunn_result_eras$comparison <- paste(Zn_dunn_result_eras$group1,
+  Zn_dunn_result_eras$group2,
+  sep = "-"
+)
+Zn_cld_era <- cldList(p.adj ~ comparison,
+  data = Zn_dunn_result_eras,
+  threshold = 0.05
+)
+colnames(Zn_cld_era)[1] <- "geological.era"
+Zn_cld_era
+
+Zn_q3_df <- df.proxy.Zn %>%
+  group_by(geological.era) %>%
+  summarise(Q3 = quantile(Zn..ppm., 0.75), .groups = "drop")
+
+Zn_cld_era <- left_join(Zn_cld_era, Zn_q3_df, by = "geological.era")
+Zn_cld_era
+
+
+
+# Add to CLD to Eras bp
+TOC_bp_era_raw_stats <- TOC_bp_era_raw +
+  stat_kruskal_test(
+    label = "Kruskal-Wallis, italic(p) = {p.format}",
+    parse = TRUE,
+    label.y = 4.5, label.x = 2.5, size = 2
+  ) +
+  geom_text(
+    data = TOC_cld_era,
+    aes(x = geological.era, y = Q3, label = Letter),
+    nudge_x = 0.1, nudge_y = 0.5, size = 2.5
+  )
+TOC_bp_era_raw_stats
+
+FePy_bp_era_raw_stats <- FePy_bp_era_raw +
+  stat_kruskal_test(
+    label = "Kruskal-Wallis, italic(p) = {p.format}",
+    label.y = 1.25, label.x = 2.5, size = 2
+  ) +
+  geom_text(
+    data = FePy_cld_era,
+    aes(x = geological.era, y = Q3, label = Letter),
+    nudge_x = 0.1, nudge_y = 0.15, size = 2.5
+  )
+FePy_bp_era_raw_stats
+
+Cu_bp_era_raw_stats <- Cu_bp_era_raw +
+  stat_kruskal_test(
+    label = "Kruskal-Wallis, italic(p) = {p.format}",
+    label.y = 85, label.x = 2.5, size = 2
+  ) +
+  geom_text(
+    data = Cu_cld_era,
+    aes(x = geological.era, y = Q3, label = Letter),
+    nudge_x = 0.1, nudge_y = 10, size = 2.5
+  )
+Cu_bp_era_raw_stats
+
+Ni_bp_era_raw_stats <- Ni_bp_era_raw +
+  stat_kruskal_test(label = "Kruskal-Wallis, italic(p) = {p.format}",
+    label.y = 85, label.x = 2.5, size = 2) +
+  geom_text(data = Ni_cld_era,
+    aes(x = geological.era, y = Q3, label = Letter),
+    nudge_x = 0.1, nudge_y = 10, size = 2.5)
+Ni_bp_era_raw_stats
+
+P_bp_era_raw_stats <- P_bp_era_raw +
+  stat_kruskal_test(label = "Kruskal-Wallis, italic(p) = {p.format}",
+    label.y = 1750, label.x = 2.5, size = 2) +
+  geom_text(data = P_cld_era,
+    aes(x = geological.era, y = Q3, label = Letter),
+    nudge_x = 0.1, nudge_y = 200, size = 2.5)
+P_bp_era_raw_stats
+
+
+Zn_bp_era_raw_stats <- Zn_bp_era_raw +
+  stat_kruskal_test(label = "Kruskal-Wallis, italic(p) = {p.format}",
+    label.y = 160, label.x = 2.5, size = 2) +
+  geom_text(data = Zn_cld_era,
+    aes(x = geological.era, y = Q3, label = Letter),
+    nudge_x = 0.1, nudge_y = 10, size = 2.5)
+Zn_bp_era_raw_stats
+
+bp_era_raw_stats_compilation <- ggarrange(
+  TOC_bp_era_raw_stats + x_axis_blank + theme(line = element_line(linewidth = 0.25)),
+  Cu_bp_era_raw_stats + x_axis_blank + theme(line = element_line(linewidth = 0.25)),
+  Ni_bp_era_raw_stats + x_axis_blank + theme(line = element_line(linewidth = 0.25)),
+  FePy_bp_era_raw_stats + x_axis_blank + theme(line = element_line(linewidth = 0.25)),
+  P_bp_era_raw_stats + theme(line = element_line(linewidth = 0.25)),
+  nrow = 5, heights = c(1.5, 1.5, 1.5, 1.5, 1.5), 
+  labels = 'auto'
+)
+
+bp_era_raw_stats_compilation
+ 
+ggsave(file.path(output_folder, "Fig_1_Raw Boxplots Comp w Stats-Era.pdf"), bp_era_raw_stats_compilation, height = 6.6, width = 3.5, units = 'in')
+ggsave(file.path(output_folder, "Fig_1_Raw Boxplots Comp w Stats-Era.png"), bp_era_raw_stats_compilation, height = 6.6, width = 3.5, units = 'in', dpi = 600)
+```
+
+
+##5.7) Fe/Al screening for Cu and Ni
+``` {r}
+df.proxy.Cu$FeAl <- df.proxy.Cu$Fe..wt.. / df.proxy.Cu$Al..wt..
+
+df.proxy.Cu.test <- filter(df.proxy.Cu, FeAl > 0.5 | is.na(FeAl))
+
+Cu_bp_era_test <- ggplot(df.proxy.Cu.test, aes(geological.era, Cu..ppm., group = geological.era)) +
+  theme_classic() +
+  geom_boxplot(notch = TRUE, fill = variable_colors["Cu"], color = "black", outlier.shape = NA, linewidth = 0.5) +
+  coord_cartesian(ylim = c(0, 100), expand = TRUE) +
+  ylab("Cu (ppm) (Fe/Al > 0.5)") +
+  stat_summary(fun.data = function(x) get_box_counts(x, ylim_max = 100), geom = "text", size = 2.5, vjust = -0.7) +
+  stat_summary(fun = median, geom = "text", aes(label = after_stat(round(y, 1))), size = 2.5, vjust = -0.5) +
+  theme(axis.title.y = element_text(size = 10))
+
+Cu_bp_era_test
+
+df.proxy.Ni$FeAl <- df.proxy.Ni$Fe..wt.. / df.proxy.Ni$Al..wt..
+
+df.proxy.Ni.test <- filter(df.proxy.Ni, FeAl > 0.5 | is.na(FeAl))
+
+Ni_bp_era_test <- ggplot(df.proxy.Ni.test, aes(geological.era, Ni..ppm., group = geological.era)) +
+  theme_classic() +
+  geom_boxplot(notch = TRUE, fill = variable_colors["Ni"], color = "black", outlier.shape = NA, linewidth = 0.5) +
+  coord_cartesian(ylim = c(0, 100), expand = TRUE) +
+  ylab("Ni (ppm) (Fe/Al > 0.5)") +
+  xlab("Era") +
+  stat_summary(fun.data = function(x) get_box_counts(x, ylim_max = 100), geom = "text", size = 2.5, vjust = -0.6) +
+  stat_summary(fun = median, geom = "text", aes(label = after_stat(round(y, 1))), size = 2.5, vjust = -0.5) +
+  theme(axis.title.y = element_text(size = 10), axis.text.x = element_text(angle = -25, hjust = 0)) 
+
+Ni_bp_era_test
+
+
+Cu_bp_era_supp <- ggplot(df.proxy.Cu, aes(geological.era, Cu..ppm., group = geological.era)) +
+  theme_classic() +
+  geom_boxplot(notch = TRUE, fill = variable_colors["Cu"], color = "black", outlier.shape = NA, linewidth = 0.5) +
+  coord_cartesian(ylim = c(0, 100), expand = TRUE) +
+  ylab("Cu (ppm)") +
+  stat_summary(fun.data = function(x) get_box_counts(x, ylim_max = 100), geom = "text", size = 2.5, vjust = -0.6) +
+  stat_summary(fun = median, geom = "text", aes(label = after_stat(round(y, 1))), size = 2.5, vjust = -0.5) +
+  theme(axis.title.y = element_text(size = 10))
+
+Cu_bp_era_supp
+
+
+Ni_bp_era_supp <- ggplot(df.proxy.Ni, aes(geological.era, Ni..ppm., group = geological.era)) +
+  theme_classic() +
+  geom_boxplot(notch = TRUE, fill = variable_colors["Ni"], color = "black", outlier.shape = NA, linewidth = 0.5) +
+  coord_cartesian(ylim = c(0, 100), expand = TRUE) +
+  ylab("Ni (ppm)") +
+  xlab("Era") +
+  stat_summary(fun.data = function(x) get_box_counts(x, ylim_max = 100), geom = "text", size = 2.5, vjust = -0.7) +
+  stat_summary(fun = median, geom = "text", aes(label = after_stat(round(y, 1))), size = 2.5, vjust = -0.5) +
+  theme(axis.title.y = element_text(size = 10), axis.text.x = element_text(angle = -25, hjust = 0)) 
+
+Ni_bp_era_supp
+
+
+NiCu_test_bp_era <- ggarrange(
+  Cu_bp_era_test + theme(
+    axis.text.x = element_blank(),
+    axis.ticks.x = element_blank(),
+    axis.title.x = element_blank()),
+  Cu_bp_era_supp + theme(
+    axis.text.x = element_blank(),
+    axis.ticks.x = element_blank(),
+    axis.title.x = element_blank()),
+  Ni_bp_era_test,
+  Ni_bp_era_supp,
+  nrow = 2, ncol = 2, heights = c(1, 1.2),
+  labels = 'auto')
+
+NiCu_test_bp_era
+ggsave(file.path(output_folder, "Fig_S15_CuNi_FilterForFeT.pdf"), NiCu_test_bp_era, height = 6, width = 7)
+ggsave(file.path(output_folder, "Fig_S15_CuNi_FilterForFeT.png"), NiCu_test_bp_era, height = 6, width = 7, dpi = 600)
+```
+
+## 5.8) Check for influence of sampling per formation for supplement
+To test for the influence of multiple samples from one formation differently from the 
+weighted bootstrap, we will first group samples all from the same formation 
+('stratigraphic.unit') and generate a mean per formation.
+
+```{r set up function to generate medians per geological unit, message = FALSE}
+mean_by_unit <- function(df, proxy_col, 
+                         age_col = interpreted.age,
+                           era_col = geological.era,
+                           formation_col = stratigraphic.unit) {
+  df %>%
+    filter(!is.na({{proxy_col}}), !is.na({{formation_col}})) %>%
+    group_by({{era_col}}, {{formation_col}}) %>%
+    summarise("{{proxy_col}}" := mean({{proxy_col}}, na.rm = TRUE),
+              "{{age_col}}" := mean({{age_col}}, na.rm = TRUE),
+              n_samples = n(),
+              .groups = "drop")
+}
+```
+
+Now apply this formation to all dataframes. 
+```{r}
+df.proxy.TOC.unit <- mean_by_unit(df.proxy.TOC, TOC..wt..)
+df.proxy.Cu.unit <- mean_by_unit(df.proxy.Cu, Cu..ppm.)
+df.proxy.Ni.unit <- mean_by_unit(df.proxy.Ni, Ni..ppm.)
+df.proxy.FePy.unit <- mean_by_unit(df.proxy.FePy, Fe.py..wt..)
+df.proxy.P.unit <- mean_by_unit(df.proxy.P, P..ppm.)
+```
+
+Generate boxplots of the median values binned by era. The mean values in the xxx.unit df's use the same column names 
+for easy repeating of code used for the raw data. 
+``` {r}
+# Generate boxplots by era
+TOC_unit_means <- ggplot(df.proxy.TOC.unit, aes(interpreted.age, TOC..wt..)) +
+  theme_classic() + scale_x_reverse() +
+  geom_point(shape = 21, fill = variable_colors["TOC"], color = 'black', size = 2.5) + 
+  coord_cartesian(ylim = c(0, 10), xlim = c(max_age, min_age), expand = FALSE) +
+  ylab("Mean TOC (wt%) per stratigraphic unit") +
+  theme(axis.title.y = element_text(size = 7), axis.text.y = element_text(size = 5))
+TOC_unit_means
+
+Cu_unit_means <- ggplot(df.proxy.Cu.unit, aes(interpreted.age, Cu..ppm.)) +
+  theme_classic() + scale_x_reverse() +
+  geom_point(shape = 21, fill = variable_colors["Cu"], color = 'black', size = 2.5) + 
+  coord_cartesian(ylim = c(0, 220), xlim = c(max_age, min_age), expand = FALSE) +
+  ylab("Mean Cu (ppm) per straitgraphic unit") +
+  theme(axis.title.y = element_text(size = 7), axis.text.y = element_text(size = 5))
+Cu_unit_means
+
+Ni_unit_means <- ggplot(df.proxy.Ni.unit, aes(interpreted.age, Ni..ppm.)) +
+  theme_classic() + scale_x_reverse() +
+  geom_point(shape = 21, fill = variable_colors["Ni"], color = 'black', size = 2.5) + 
+  coord_cartesian(ylim = c(0, 220), xlim = c(max_age, min_age), expand = FALSE) +
+  ylab("Mean Ni (ppm) per stratigraphic unit") +
+  theme(axis.title.y = element_text(size = 7), axis.text.y = element_text(size = 5))
+
+Ni_unit_means
+
+FePy_unit_means <- ggplot(df.proxy.FePy.unit, aes(interpreted.age, Fe.py..wt..)) +
+  theme_classic() + scale_x_reverse() +
+  geom_point(shape = 21, fill = variable_colors["FePy"], color = 'black', size = 2.5) + 
+  coord_cartesian(ylim = c(0, 2), xlim = c(max_age, min_age), expand = FALSE) +
+  ylab("Mean FePy (wt%) per stratigraphic unit") +
+ theme(axis.title.y = element_text(size = 7), axis.text.y = element_text(size = 5))
+FePy_unit_means
+
+P_unit_means <- ggplot(df.proxy.P.unit, aes(interpreted.age, P..ppm.)) +
+  theme_classic() + scale_x_reverse() +
+  geom_point(shape = 21, fill = variable_colors["P"], color = 'black', size = 2.5) + 
+  ylab("Mean P (ppm) per stratigraphic unit") +
+  theme(axis.title.y = element_text(size = 7), axis.text.y = element_text(size = 5), axis.text.x = element_text(angle = -25, hjust = 0, size = 7, color = 'black'), axis.title.x = element_blank()) +
+  coord_geo(
+    xlim = c(max_age, min_age), ylim = c(0, 5000),
+    dat = list("periods", "eras"), pos = list("b", "b"), abbrv = list(TRUE, FALSE),
+    size = 2, height = unit(0.25, "cm"),  center_end_labels = TRUE
+  ) 
+P_unit_means
+
+# Make compilation plot
+unit_means_compilation <- ggarrange2(
+  TOC_unit_means +  x_axis_blank + back_blank,
+  Cu_unit_means +  x_axis_blank + back_blank,                                                                                                                                                                                          
+  Ni_unit_means +  x_axis_blank + back_blank,
+  FePy_unit_means +  x_axis_blank + back_blank,
+  P_unit_means + back_blank,
+  nrow = 5, labels = letters[1:5],
+  label.args = list(gp = grid::gpar(font = 2, cex = 1.2, family = 'helvetica') 
+))
+
+unit_means_compilation
+
+ggsave(file.path(output_folder, "Fig_S13_UnitMeansScatterPlot.pdf"), unit_means_compilation, height = 10, width = 7)
+ggsave(file.path(output_folder, "Fig_S13_UnitMeansScatterPlot.png"), unit_means_compilation, height = 10, width = 7, dpi = 600)
+```
+
+
+# 6) Assign weights using inverse weight function from Mehra et al., (2021)
+Now that all dataframes have time bins, we can run the weighting function based on the samples interpreted age and GPS position. 
+
+The inverse weight function was originally developed in Mehra et al., (2021) and was in MATLAB. The code below is modified from Stockey et al., (2024) who transcribed the inverse weight function from MATLAB to R.
+
+## 6.1) Set age and spatial scale
+```{r, message=FALSE}
+spatial.scale <- 111 * 0.5 # convert 0.5 degrees (as in Mehra et al.) to approximate value in km, based on degree to km conversion at equator. (https://solarsystem.nasa.gov/basics/chapter2-1/#:~:text=One%20degree%20of%20latitude%20equals,definition%20exactly%2060%20nautical%20miles.)
+
+#age.scale <- (10/4000) * 75    # Age scale set to match the age scale used in Stockey et al., modified from Mehra et al. but with our set bin size (75 Myr) instead of 4000 Myr timespan used in Mehra et al.
+
+age.scale <- 10 # Age scale set to 10 myr
+```
+
+## 6.2) Define temporal-spatial bootstrap function
+```{r, message=FALSE}
+temp.spat.boot <- function(data, var, reps, bin_size, temp.spat.weight = TRUE, return.weights = FALSE, spatialScale, ageScale) {
+  # data - a subset dataframe of the same format generated for the bootstrap analyses in this study.
+  # var - must be column name of proxy of interest within quotation marks.
+  # reps -  number of repetitions to perform in bootstrap analyses.
+  # bin_size - bin size (same usage as elsewhere in code)
+  # temp.spat.weight - this is set to TRUE by default, so that the fuction uses the spatiotemporal weighting algorithm in the bootstrapped means. If set to FALSE, the function just generates bootstrapped means from the data, with no spatiotemporal weighting.
+  # return.weights - this is set to FALSE by default (for the version of this function that generates bootstrapped means). If set to TRUE, instead returns original "data" dataframe including the spatial-temporal weights.
+  print(paste("Spatial scale is", spatialScale))
+  print(paste("Age scale is", ageScale))
+
+  # initiate vector to store the distribution of bootstrapped means in, and initiate a vector (which will be displaced by a dataframe) to store the new version of 'data' in if return.weights is TRUE.
+  bootmeans <- as.numeric()
+  new.data <- as.numeric()
+  # Loop through time bins in sequence (youngest to oldest) and generate bootstrapped mean values based on spatial-temporal weighting algorithm
+  for (bin in seq(min(data$time.bin), max(data$time.bin), by = bin_size)) {
+    # Filter proxy dataset to include only samples from within the time bin targeted in this loop.
+    timebin.data <- data %>%
+      filter(time.bin == bin)
+
+    # If there are no samples in the filtered time bin dataset and you are generating bootstrapped means, store NAs in the summary dataframe for this timestep. If return.weights is turned on, add a row of NAs but change time.bin to correct bin (useful for map later).
+    if (nrow(timebin.data) == 0) {
+      print(paste("No samples in", bin, "Ma bin."))
+      if (return.weights == FALSE) {
+        # If generating bootstrapped means, generate NAs
+        bootmeans <- rbind(bootmeans, cbind(rep(NA, reps), rep(bin, reps)))
+      }
+      if (return.weights == TRUE) {
+        # If return.weights == TRUE, add a row of NAs
+        new.data <- rbind(new.data, rep(NA, ncol(new.data)))
+        # Then assign the correct timebin.
+        new.data$time.bin[nrow(new.data)] <- bin
+      }
+    } else {
+      # Else - if all samples in the time bin are of the same interpreted age and from the same geographic location, then assign all samples equal weight.
+      if (max(timebin.data$interpreted.age, na.rm = T) - min(timebin.data$interpreted.age, na.rm = T) == 0 &
+        max(timebin.data$site.longitude, na.rm = T) - min(timebin.data$site.longitude, na.rm = T) == 0 &
+        max(timebin.data$site.latitude, na.rm = T) - min(timebin.data$site.latitude, na.rm = T) == 0) {
+        equal.sample.weight <- 1
+        timebin.data$sample.weight <- equal.sample.weight
+        timebin.data$sample.P <- equal.sample.weight
+      } else {
+        # Else - if none of the above scenarios are true (this should be the case for most time bins for most proxy datasets this
+        # technique is used on) then begin by initiating a new column of sample weights (assigned NAs initially) and then loop through samples
+        # assigning them weights based on the spatial-temporal weighting method of Mehra et al. 2021.
+
+        timebin.data$sample.weight <- NA
+
+        # Loop through rows in time bin dataset.
+        for (row in 1:nrow(timebin.data)) {
+          ## REPLICATION OF MEHRA CODE BEGINS HERE - CHECK ALL!
+
+          # CHECK
+          lp <- 2
+
+          # Weighting algorithm from Mehra et al.
+
+          # load geosphere package to compute great circle distances.
+          library(geosphere)
+
+          # in package geosphere there are many ways to compute great circle distances <-  distGeo() is supposed to be most accurate (could revise)
+          # p1 - the coordinates of the sample in the current row in the loop.
+          # p2 - the coordinates of all other samples in the time bin
+          p1 <- as.matrix(cbind(timebin.data$site.longitude[row], timebin.data$site.latitude[row]))
+          p2 <- as.matrix(cbind(timebin.data$site.longitude[-row], timebin.data$site.latitude[-row]))
+
+          # Calculate great circle distances between the sample in current row (in loop) and all other samples in time bin
+          # spaceDistances.km <- spDistsN1(p2, p1, longlat = TRUE)
+          spaceDistances.km <- (distGeo(p2, p1))/1000 #distGeo output is in m, convert to km by dividing by 1000
+
+          # Calculate age differences between the sample in current row (in loop) and all other samples in time bin
+          ageDistances <- abs(timebin.data$interpreted.age[row] - timebin.data$interpreted.age[-row])
+
+          # Calculate distance weighting
+          # CHECK - against Mehra eqns.
+          distanceWeighting <- 1 / ((spaceDistances.km / spatialScale)^lp + 1.0)
+
+          # Calculate age weighting
+          # CHECK - against Mehra eqns.
+          ageWeighting <- 1 / ((ageDistances / ageScale)^lp + 1.0)
+
+          # Calculate combined weighting
+          # CHECK - against Mehra eqns.
+          sample.weight <- sum(distanceWeighting + ageWeighting, na.rm = T)
+
+          # Store sample weight in timebin dataframe
+          timebin.data$sample.weight[row] <- sample.weight
+        }
+
+        # Calculate probability with which sample should be drawn.
+        timebin.data$sample.P <- NA
+        for (row in 1:nrow(timebin.data)) {
+          timebin.data$sample.P[row] <- 1 / ((timebin.data$sample.weight[row] * median((1/0.2) / timebin.data$sample.weight, na.rm = T)) + 1) # modified from Stockey et al. matches formula in code of Mehra et al and Keller et al. Stockey et al matched typo in manuscript of Mehra et al. 
+        }
+      }
+
+      if (return.weights == FALSE) {
+        # Bootstrap mean values of proxy of interest based upon weightings calculated above.
+        # Note that "var" is vectorized before the bootstrap because it is pointed to as an individual column in the function call.
+        var.vec <- timebin.data[, var]
+
+        # if temp.spat.weight = TRUE - then use weights to generate bootstrapped mean
+        if (temp.spat.weight == TRUE) {
+          print("Using temporal-spatial weighting algorithm")
+          timebin.bootmeans <- one.boot(data = var.vec, FUN = mean, R = reps, weights = timebin.data$sample.P)
+        }
+        # if temp.spat.weight = FALSE - then DO NOT use weights to generate bootstrapped mean
+        if (temp.spat.weight == FALSE) {
+          print("NOT using temporal-spatial weighting algorithm")
+          timebin.bootmeans <- one.boot(data = var.vec, FUN = mean, R = reps)
+        }
+        # Combine bootstrapped means with other time bins.
+        bootmeans <- rbind(bootmeans, cbind(timebin.bootmeans$t, rep(bin, nrow(timebin.bootmeans$t))))
+
+        # If return.weights == TRUE, assemble "data" dataframe with calculated weights in a new column.
+      } else if (return.weights == TRUE) {
+        new.data <- rbind(new.data, timebin.data)
+      }
+    }
+  }
+  if (return.weights == FALSE) {
+    bootmeans <- as.data.frame(bootmeans)
+    names(bootmeans) <- c("boot.mean", "time.bin")
+    return(bootmeans)
+  }
+  if (return.weights == TRUE) {
+    return(new.data)
+  }
+}
+```
+
+## 6.3) Test weighting function
+To test the weighting function, we will use the "return.weights" option in the function to return the weights assigned in the function and then plot maps of weights for each time bin. We do this for each of the proxies plotted in the primary results. 
+
+Generate weights for each proxy using the spatiotemporal weighting function
+``` {r,}
+# Set number of reps for bootstrap
+reps <- 1000
+
+# TOC
+TOC.weights <- temp.spat.boot(data = df.proxy.TOC, var = "TOC..wt..", reps = reps, bin_size = bin_size, return.weights = TRUE, spatialScale = spatial.scale, ageScale = age.scale)
+
+Cu.weights <- temp.spat.boot(data = df.proxy.Cu, var = "Cu..ppm.", reps = reps, bin_size = bin_size, return.weights = TRUE, spatialScale = spatial.scale, ageScale = age.scale)
+
+# Ni
+Ni.weights <- temp.spat.boot(data = df.proxy.Ni, var = "Ni..ppm.", reps = reps, bin_size = bin_size, return.weights = TRUE, spatialScale = spatial.scale, ageScale = age.scale)
+
+# FePy
+FePy.weights <- temp.spat.boot(data = df.proxy.FePy, var = "Fe.py..wt..", reps = reps, bin_size = bin_size, return.weights = TRUE, spatialScale = spatial.scale, ageScale = age.scale)
+
+# P
+P.weights <- temp.spat.boot(data = df.proxy.P, var = "P..ppm.", reps = reps, bin_size = bin_size, return.weights = TRUE, spatialScale = spatial.scale, ageScale = age.scale)
+
+# Zn
+Zn.weights <- temp.spat.boot(data = df.proxy.Zn, var = "Zn..ppm.", reps = reps, bin_size = bin_size, return.weights = TRUE, spatialScale = spatial.scale, ageScale = age.scale)
+```
+
+
+Generate maps of the weights for each proxy and save file
+```{r}
+weight_dfs <- list(
+  TOC.weights = TOC.weights,
+  Cu.weights = Cu.weights,
+  Ni.weights = Ni.weights,
+  FePy.weights = FePy.weights,
+  P.weights = P.weights, 
+  Zn.weights = Zn.weights
+)
+
+world_map <- map_data('world')
+
+for (df in names(weight_dfs))
+{
+  # Map of weights
+  map <- ggplot() +
+    geom_polygon(
+      data = world_map,
+      aes(long, lat, group = group),
+      color = "gray85", fill = "gray80") +
+    theme_map() +
+    geom_point(
+      aes(
+        x = site.longitude, y = site.latitude,
+        fill = sample.P
+      ),
+      data = weight_dfs[[df]],
+      alpha = .4,
+      shape = 21, size = 4
+    ) +
+    facet_wrap(vars(time.bin), ncol = 3) +
+    scale_fill_viridis_c() +
+    labs(fill = "weight") +
+    theme(
+      plot.margin = ggplot2::margin(1, 1, 1, 1, "cm"),
+      panel.border = element_rect(fill = NA, color = NA, size = 2, linetype = "solid"),
+      legend.title = element_text(size = 20),
+      legend.text = element_text(size = 16),
+      legend.position = "top",
+      strip.text.x = element_text(size = 12)
+    ) +
+    guides(fill = guide_legend(override.aes = list(alpha = 1)))
+  map
+
+  ggsave(file.path(output_folder, paste0(df, ".map.pdf")), plot = map, height = 24, width = 10)
+}
+```
+
+## 6.4) Generate bootstrap means with spatio-temporal weighting
+``` {r}
+# TOC
+TOC <- temp.spat.boot(data = df.proxy.TOC, var = "TOC..wt..", reps = reps, bin_size = bin_size, spatialScale = spatial.scale, ageScale = age.scale)
+
+# Cu
+Cu <- temp.spat.boot(data = df.proxy.Cu, var = "Cu..ppm.", reps = reps, bin_size = bin_size, spatialScale = spatial.scale, ageScale = age.scale)
+
+# Ni
+Ni <- temp.spat.boot(data = df.proxy.Ni, var = "Ni..ppm.", reps = reps, bin_size = bin_size, spatialScale = spatial.scale, ageScale = age.scale)
+
+# FePy
+FePy <- temp.spat.boot(data = df.proxy.FePy, var = "Fe.py..wt..", reps = reps, bin_size = bin_size, spatialScale = spatial.scale, ageScale = age.scale)
+
+# P
+P <- temp.spat.boot(data = df.proxy.P, var = "P..ppm.", reps = reps, bin_size = bin_size, spatialScale = spatial.scale, ageScale = age.scale)
+
+# Zn
+Zn <- temp.spat.boot(data = df.proxy.Zn, var = "Zn..ppm.", reps = reps, bin_size = bin_size, spatialScale = spatial.scale, ageScale = age.scale)
+```
+
+## 6.5) Plot bootstrapped means
+``` {r}
+TOC_box_plot_bootstrapped <- ggplot(TOC, aes(as.numeric(time.bin), boot.mean, group = time.bin)) +
+  theme_classic() +
+  geom_boxplot(fill = variable_colors["TOC"], color = "black") +
+  scale_x_reverse() +
+  ylab("TOC (wt%)") +
+  coord_cartesian(xlim = c(max_age, min_age), ylim = c(0, 3), expand = FALSE) +
+  theme(axis.title.y = element_text(size = 14))
+TOC_box_plot_bootstrapped
+
+Cu_box_plot_bootstrapped <- ggplot(Cu, aes(time.bin, boot.mean, group = time.bin)) +
+  theme_classic() +
+  geom_boxplot(fill = variable_colors["Cu"], color = "black") +
+  scale_x_reverse() +
+  ylab("Cu (ppm)") +
+  coord_cartesian(xlim = c(max_age, min_age), ylim = c(0, 100), expand = FALSE) +
+  theme(axis.title.y = element_text(size = 14))
+Cu_box_plot_bootstrapped
+
+Ni_box_plot_bootstrapped <- ggplot(Ni, aes(time.bin, boot.mean, group = time.bin)) +
+  theme_classic() +
+  geom_boxplot(fill = variable_colors["Ni"], color = "black") +
+  scale_x_reverse() +
+  ylab("Ni (ppm)") +
+  coord_cartesian(xlim = c(max_age, min_age), ylim = c(0, 100), expand = FALSE) +
+  theme(axis.title.y = element_text(size = 14))
+Ni_box_plot_bootstrapped
+
+FePy_box_plot_bootstrapped <- ggplot(FePy, aes(time.bin, boot.mean, group = time.bin)) +
+  theme_classic() +
+  geom_boxplot(fill = variable_colors["FePy"], color = "black") +
+  scale_x_reverse() +
+  ylab("FePy (wt%)") +
+  coord_cartesian(xlim = c(max_age, min_age), ylim = c(0, 1), expand = FALSE) +
+  theme(axis.title.y = element_text(size = 14))
+FePy_box_plot_bootstrapped
+
+P_box_plot_bootstrapped <- ggplot(P, aes(time.bin, boot.mean, group = time.bin)) +
+  theme_classic() +
+  geom_boxplot(fill = variable_colors["P"], color = "black") +
+  scale_x_reverse("Time (Ma)") +
+  ylab("P (ppm)") +
+  coord_geo(
+    xlim = c(max_age, min_age), ylim = c(0, 2000),
+    dat = list("periods", "eras"), pos = list("b", "b"), abbrv = list(TRUE, FALSE),
+    size = "auto"
+  ) +
+  theme(axis.title.y = element_text(size = 14))
+P_box_plot_bootstrapped
+
+
+Zn_box_plot_bootstrapped <- ggplot(Zn, aes(time.bin, boot.mean, group = time.bin)) +
+  theme_classic() +
+  geom_boxplot(fill = 'lightgrey', color = "black") +
+  scale_x_reverse("Time (Ma)") +
+  ylab("Zn (ppm)") +
+  coord_geo(
+    xlim = c(max_age, min_age), ylim = c(0, 750),
+    dat = list("periods", "eras"), pos = list("b", "b"), abbrv = list(TRUE, FALSE),
+    size = "auto"
+  ) +
+  theme(axis.title.y = element_text(size = 14))
+Zn_box_plot_bootstrapped
+
+
+# Make compilation plot
+box_plot_bootstrapped_compilation <- ggarrange2(
+  TOC_box_plot_bootstrapped + x_axis_blank,
+  Cu_box_plot_bootstrapped + x_axis_blank,
+  Ni_box_plot_bootstrapped + x_axis_blank,
+  FePy_box_plot_bootstrapped + x_axis_blank,
+  P_box_plot_bootstrapped,
+  nrow = 5, heights = c(1.5, 1.5, 1.5, 1.5, 1.5)
+)
+box_plot_bootstrapped_compilation <- annotate_figure(box_plot_bootstrapped_compilation,
+  top = text_grob("Bootstrapped Data: Phase 2",
+    color = "black", size = 14
+  )
+)
+box_plot_bootstrapped_compilation
+
+ggsave(file.path(output_folder, "Bootstrapped Boxplot Compilation.pdf"), box_plot_bootstrapped_compilation, height = 20, width = 10)
+```
+
+## 6.6) Get summary of median values of bootstrapped distributions
+```{r}
+boot.mean.summary.FePy <- FePy %>%
+  group_by(time.bin) %>%
+  summarise(median(boot.mean))
+
+boot.mean.summary.Cu <- Cu %>%
+  group_by(time.bin) %>%
+  summarise(median(boot.mean))
+
+boot.mean.summary.Ni <- Ni %>%
+  group_by(time.bin) %>%
+  summarise(median(boot.mean))
+
+boot.mean.summary.TOC <- TOC %>%
+  group_by(time.bin) %>%
+  summarise(median(boot.mean))
+
+boot.mean.summary.P <- P %>%
+  group_by(time.bin) %>%
+  summarise(median(boot.mean))
+
+boot.mean.summary.Zn <- Zn %>%
+  group_by(time.bin) %>%
+  summarise(median(boot.mean))
+```
+
+
+## 6.7) Make compilation plot with raw data, loess, bootstrap
+``` {r TOC LOESS tuning}
+update_geom_defaults("boxplot", list(linewidth = 0.25))
+
+span_range <- seq(0.1, 0.8, by = 0.025)
+
+TOC_span_results <- data.frame(
+  span = span_range,
+  ENP = NA,
+  RSE = NA
+)
+
+for(i in seq_along(span_range)) {
+  fit <- loess.as(
+  df.proxy.TOC$interpreted.age, 
+  df.proxy.TOC$TOC..wt..,
+  degree = 1, 
+  family = c("gaussian"),
+  user.span = span_range[i],
+  plot = FALSE
+  )
+  TOC_span_results$RSE[i] <- fit$s
+  TOC_span_results$ENP[i] <- fit$enp
+}
+
+TOC_p1 <- ggplot(TOC_span_results, aes(span, ENP)) +
+  geom_point(color = 'blue')
+TOC_p2 <- ggplot(TOC_span_results, aes(span, RSE)) +
+  geom_point(color = "red")
+
+TOC_p1 | TOC_p2
+
+print(TOC_span_results)
+
+TOC_span_manual <- 0.3
+
+TOC_loess_fANCOVA <- loess.as(df.proxy.TOC$interpreted.age, df.proxy.TOC$TOC..wt..,
+  degree = 1, criterion = c("aicc"),
+  family = c("symmetric"),
+  plot = FALSE)
+summary(TOC_loess_fANCOVA)
+TOC_span_fANCOVA <- TOC_loess_fANCOVA$pars$span
+
+TOC_loess_fANCOVA <- loess.as(df.proxy.TOC$interpreted.age, df.proxy.TOC$TOC..wt..,
+  degree = 1, criterion = c("gcv"),
+  family = c("symmetric"),
+  plot = FALSE)
+summary(TOC_loess_fANCOVA)
+TOC_span_fANCOVA <- TOC_loess_fANCOVA$pars$span
+
+TOC_loess_fANCOVA <- loess.as(df.proxy.TOC$interpreted.age, df.proxy.TOC$TOC..wt..,
+  degree = 1, criterion = c("aicc"),
+  #family = c("symmetric"),
+  plot = FALSE)
+summary(TOC_loess_fANCOVA)
+TOC_span_fANCOVA <- TOC_loess_fANCOVA$pars$span
+
+TOC_bp_loess <- ggplot() +
+  theme_classic() +
+  scale_x_reverse() +
+  geom_point(
+    data = df.proxy.TOC, aes(x = interpreted.age, y = TOC..wt..),
+    shape = 1,
+    color = "#DEE2E6",
+    size = 0.6
+  ) +
+  geom_smooth(
+    data = df.proxy.TOC, aes(x = interpreted.age, y = TOC..wt..),
+    method = "loess",
+    #method.args = list(family = 'symmetric'),
+    color = variable_colors["TOC"], fill = "#6C757D",
+    se = TRUE,
+    span = TOC_span_manual
+  ) +
+  geom_boxplot(
+    data = TOC, aes(as.numeric(time.bin), boot.mean, group = time.bin),
+    fill = variable_colors["TOC"], color = "black", outlier.size = 0.5
+  ) +
+  ylab("TOC (wt%)") +
+  coord_cartesian(xlim = c(max_age, min_age), ylim = c(0, 4), expand = FALSE) +
+  #geom_vline(xintercept = c(1600, 1000, 540)) +
+  theme(axis.title.y = element_text(size = 7))
+
+TOC_bp_loess
+```
+
+
+```{r Ni LOESS tuning}
+Ni_loess_fANCOVA <- loess.as(df.proxy.Ni$interpreted.age, df.proxy.Ni$Ni..ppm.,
+  degree = 1, criterion = c("aicc"),
+  family = c("symmetric"), 
+  plot = FALSE)
+summary(Ni_loess_fANCOVA)
+Ni_span_fANCOVA <- Ni_loess_fANCOVA$pars$span
+
+Ni_span_results <- data.frame(
+  span = span_range,
+  ENP = NA,
+  RSE = NA)
+for(i in seq_along(span_range)) {
+  fit <- loess.as(
+  df.proxy.Ni$interpreted.age, 
+  df.proxy.Ni$Ni..ppm.,
+  degree = 1, 
+  #family = c("symmetric"),
+  user.span = span_range[i],
+  plot = FALSE
+  )
+  Ni_span_results$ENP[i] <- fit$enp
+  Ni_span_results$RSE[i] <- fit$s
+}
+Ni_p1 <- ggplot(Ni_span_results, aes(span, ENP)) +
+  geom_point(color = 'blue')
+Ni_p2 <- ggplot(Ni_span_results, aes(span, RSE)) +
+  geom_point(color = "red")
+Ni_p1 | Ni_p2
+print(Ni_span_results)
+
+Ni_span_manual <- 0.45
+
+Ni_bp_loess <- ggplot() +
+  theme_classic() +
+  scale_x_reverse() +
+  geom_point(
+    data = df.proxy.Ni, aes(x = interpreted.age, y = Ni..ppm.),
+    shape = 1,
+    color = "#DEE2E6",
+    size = 0.6
+  ) +
+  geom_smooth(
+    data = df.proxy.Ni, aes(x = interpreted.age, y = Ni..ppm.),
+    method = "loess",
+    #method.args = list(family = 'symmetric'),
+    color = variable_colors["Ni"], fill = "#6C757D",
+    se = TRUE,
+    span = Ni_span_manual
+  ) +
+  geom_boxplot(
+    data = Ni, aes(as.numeric(time.bin), boot.mean, group = time.bin),
+    fill = variable_colors["Ni"], color = "black", outlier.size = 0.5
+  ) +
+  ylab("Ni (ppm)") +
+  coord_cartesian(xlim = c(max_age, min_age), ylim = c(0, 100), expand = FALSE) +
+  #geom_vline(xintercept = c(1600, 1000, 540)) +
+  theme(axis.title.y = element_text(size = 7))
+
+Ni_bp_loess
+```
+
+
+```{r Cu LOESS tuning}
+Cu_loess_fANCOVA <- (loess.as(df.proxy.Cu$interpreted.age, df.proxy.Cu$Cu..ppm.,
+  degree = 1, criterion = c("aicc"),
+  family = c("symmetric"),
+  plot = FALSE
+))
+summary(Cu_loess_fANCOVA)
+Cu_span_fANCOVA <- Cu_loess_fANCOVA$pars$span
+
+Cu_span_results <- data.frame(
+  span = span_range,
+  ENP = NA,
+  RSE = NA)
+for(i in seq_along(span_range)) {
+  fit <- loess.as(
+  df.proxy.Cu$interpreted.age, 
+  df.proxy.Cu$Cu..ppm.,
+  degree = 1, 
+  criterion = c("gcv"),
+  #family = c("symmetric"),
+  user.span = span_range[i],
+  plot = FALSE
+  )
+  Cu_span_results$ENP[i] <- fit$enp
+  Cu_span_results$RSE[i] <- fit$s
+}
+Cu_p1 <- ggplot(Cu_span_results, aes(span, ENP)) +
+  geom_point(color = 'blue')
+Cu_p2 <- ggplot(Cu_span_results, aes(span, RSE)) +
+  geom_point(color = "red")
+Cu_p1 | Cu_p2
+print(Cu_span_results)
+
+Cu_span_manual <- 0.5
+
+Cu_bp_loess <- ggplot() +
+  theme_classic() +
+  scale_x_reverse() +
+  geom_point(
+    data = df.proxy.Cu, aes(x = interpreted.age, y = Cu..ppm.),
+    shape = 1,
+    color = "#DEE2E6",
+    size = 0.6
+  ) +
+  geom_smooth(
+    data = df.proxy.Cu, aes(x = interpreted.age, y = Cu..ppm.),
+    method = "loess",
+    #method.args = list(family = 'symmetric'),
+    color = variable_colors["Cu"], fill = "#6C757D",
+    se = TRUE,
+    span = Cu_span_manual
+  ) +
+  geom_boxplot(
+    data = Cu, aes(as.numeric(time.bin), boot.mean, group = time.bin),
+    fill = variable_colors["Cu"], color = "black", outlier.size = 0.5
+  ) +
+  ylab("Cu (ppm)") +
+  coord_cartesian(xlim = c(max_age, min_age), ylim = c(0, 100), expand = FALSE) +
+  #geom_vline(xintercept = c(1600, 1000, 540)) +
+  theme(axis.title.y = element_text(size = 7))
+
+Cu_bp_loess
+```
+
+```{r, FePy LOESS tuning}
+FePy_loess_fANCOVA <- loess.as(df.proxy.FePy$interpreted.age, df.proxy.FePy$Fe.py..wt..,
+  degree = 1, criterion = c("aicc"),
+  family = c("symmetric"), 
+  plot = FALSE)
+summary(FePy_loess_fANCOVA)
+FePy_span_fANCOVA <- FePy_loess_fANCOVA$pars$span
+
+FePy_span_results <- data.frame(
+  span = span_range,
+  ENP = NA,
+  RSE = NA)
+for(i in seq_along(span_range)) {
+  fit <- loess.as(
+  df.proxy.FePy$interpreted.age, 
+  df.proxy.FePy$Fe.py..wt..,
+  degree = 1, 
+  criterion = c("gcv"),
+  family = c("gaussian"),
+  user.span = span_range[i],
+  plot = FALSE
+  )
+  FePy_span_results$ENP[i] <- fit$enp
+  FePy_span_results$RSE[i] <- fit$s
+}
+FePy_p1 <- ggplot(FePy_span_results, aes(span, ENP)) +
+  geom_point(color = 'blue')
+FePy_p2 <- ggplot(FePy_span_results, aes(span, RSE)) +
+  geom_point(color = "red")
+FePy_p1 | FePy_p2
+print(FePy_span_results)
+
+FePy_span_manual <- 0.425
+
+FePy_bp_loess <- ggplot() +
+  theme_classic() +
+  scale_x_reverse() +
+  geom_point(
+    data = df.proxy.FePy, aes(x = interpreted.age, y = Fe.py..wt..),
+    shape = 1,
+    color = "#DEE2E6",
+    size = 0.6
+  ) +
+  geom_smooth(
+    data = df.proxy.FePy, aes(x = interpreted.age, y = Fe.py..wt..),
+    method = "loess", 
+    #method.args = list(family = 'symmetric'),
+    color = variable_colors["FePy"], fill = "#6C757D", 
+    span = FePy_span_manual
+  ) +
+  geom_boxplot(
+    data = FePy, aes(as.numeric(time.bin), boot.mean, group = time.bin),
+    fill = variable_colors["FePy"], color = "black", outlier.size = 0.5
+  ) +
+  ylab("FePy (wt%)") +
+  coord_cartesian(xlim = c(max_age, min_age), ylim = c(0, 0.8), expand = FALSE) +
+  #geom_vline(xintercept = c(1600, 1000, 540)) +
+  theme(axis.title.y = element_text(size = 7))
+
+FePy_bp_loess
+```
+
+```{r P LOESS tuning}
+P_loess_fANCOVA <- loess.as(df.proxy.P$interpreted.age, df.proxy.P$P..ppm.,
+  degree = 1, criterion = c("aicc"),
+  family = c("symmetric"), user.span = NULL, 
+  plot = FALSE)
+summary(P_loess_fANCOVA)
+P_span_fANCOVA <- P_loess_fANCOVA$pars$span
+
+P_span_results <- data.frame(
+  span = span_range,
+  ENP = NA,
+  RSE = NA)
+for(i in seq_along(span_range)) {
+  fit <- loess.as(
+  df.proxy.P$interpreted.age, 
+  df.proxy.P$P..ppm.,
+  degree = 1, 
+  criterion = c("gcv"),
+  #family = c("symmetric"),
+  user.span = span_range[i],
+  plot = FALSE
+  )
+  P_span_results$ENP[i] <- fit$enp
+  P_span_results$RSE[i] <- fit$s
+}
+P_p1 <- ggplot(P_span_results, aes(span, ENP)) +
+  geom_point(color = 'blue')
+P_p2 <- ggplot(P_span_results, aes(span, RSE)) +
+  geom_point(color = "red")
+P_p1 | P_p2
+print(P_span_results)
+
+P_span_manual <- 0.35
+
+P_bp_loess <- ggplot() +
+  theme_classic() +
+  scale_x_reverse() +
+  geom_point(
+    data = df.proxy.P, aes(x = interpreted.age, y = P..ppm.),
+    shape = 1,
+    color = "#DEE2E6",
+    size = 0.6
+  ) +
+  geom_smooth(
+    data = df.proxy.P, aes(x = interpreted.age, y = P..ppm.),
+    method = "loess",
+    #method.args = list(family = 'symmetric'),
+    color = variable_colors["P"], fill = "#6C757D",
+    se = TRUE,
+    span = P_span_manual
+  ) +
+  geom_boxplot(
+    data = P, aes(as.numeric(time.bin), boot.mean, group = time.bin),
+    fill = variable_colors["P"], color = "black", outlier.size = 0.5
+  ) +
+  ylab("P (ppm)") +
+  coord_geo(
+    xlim = c(max_age, min_age), ylim = c(0, 2200),
+    dat = list("periods", "eras"), pos = list("b", "b"), abbrv = list(TRUE, FALSE),
+    size = 2, height = unit(0.25, "cm"),  center_end_labels = TRUE
+  ) +
+  theme(axis.title.y = element_text(size = 7), axis.title.x = element_blank()) 
+  #geom_vline(xintercept = c(1600, 1000, 540)) 
+
+P_bp_loess
+```
+
+
+```{r Zn LOESS tuning}
+Zn_loess_fANCOVA <- loess.as(df.proxy.Zn$interpreted.age, df.proxy.Zn$Zn..ppm.,
+  degree = 1, criterion = c("aicc"),
+  family = c("symmetric"), user.span = NULL, 
+  plot = FALSE)
+summary(Zn_loess_fANCOVA)
+Zn_span_fANCOVA <- Zn_loess_fANCOVA$pars$span
+
+Zn_span_results <- data.frame(
+  span = span_range,
+  ENZn = NA,
+  RSE = NA)
+for(i in seq_along(span_range)) {
+  fit <- loess.as(
+  df.proxy.Zn$interpreted.age, 
+  df.proxy.Zn$Zn..ppm.,
+  degree = 1, 
+  criterion = c("gcv"),
+  #family = c("symmetric"),
+  user.span = span_range[i],
+  plot = FALSE
+  )
+  Zn_span_results$ENP[i] <- fit$enp
+  Zn_span_results$RSE[i] <- fit$s
+}
+Zn_p1 <- ggplot(Zn_span_results, aes(span, ENP)) +
+  geom_point(color = 'blue')
+Zn_p2 <- ggplot(Zn_span_results, aes(span, RSE)) +
+  geom_point(color = "red")
+Zn_p1 | Zn_p2
+print(Zn_span_results)
+
+Zn_span_manual <- 0.3
+
+Zn_bp_loess <- ggplot() +
+  theme_classic() +
+  scale_x_reverse() +
+  geom_point(
+    data = df.proxy.Zn, aes(x = interpreted.age, y = Zn..ppm.),
+    shape = 1,
+    color = "#DEE2E6",
+    size = 0.6
+  ) +
+  geom_smooth(
+    data = df.proxy.Zn, aes(x = interpreted.age, y = Zn..ppm.),
+    method = "loess",
+    #method.args = list(family = 'symmetric'),
+    color = 'black', fill = "#6C757D",
+    se = TRUE,
+    span = Zn_span_manual
+  ) +
+  geom_boxplot(
+    data = Zn, aes(as.numeric(time.bin), boot.mean, group = time.bin),
+    fill = 'lightgrey', color = "black", outlier.size = 0.5
+  ) +
+  ylab("Zn (ppm)") +
+  coord_geo(
+    xlim = c(max_age, min_age), ylim = c(0, 400),
+    dat = list("periods", "eras"), pos = list("b", "b"), abbrv = list(TRUE, FALSE),
+    size = 2, height = unit(0.25, "cm"),  center_end_labels = TRUE
+  ) +
+  theme(axis.title.y = element_text(size = 7), axis.title.x = element_blank()) 
+  #geom_vline(xintercept = c(1600, 1000, 540)) 
+
+Zn_bp_loess
+```
+
+``` {r}
+# Make compilation plot
+bp_theme <- theme(axis.text = element_text(size = 6), 
+                  axis.title.y = element_text(size = 8))
+
+bp_loess_compilation <- ggarrange(
+  TOC_bp_loess + bp_theme + x_axis_blank,
+  Cu_bp_loess + bp_theme + x_axis_blank,
+  Ni_bp_loess + bp_theme + x_axis_blank,
+  FePy_bp_loess + bp_theme + x_axis_blank,
+  P_bp_loess + bp_theme + theme(axis.title.x = element_blank()),
+  nrow = 5, heights = c(1.5, 1.5, 1.5, 1.5, 1.7),
+  align = "v",
+  labels = "auto"
+)
+
+bp_loess_compilation
+
+ggsave(file.path(output_folder, "Fig_2_Bootstrapped Boxplot + Loess Manual Span Compilation.pdf"), bp_loess_compilation, height = 6.6, width = 7, units = "in")
+ggsave(file.path(output_folder, "Fig_2_Bootstrapped Boxplot + Loess Manual Span Compilation.png"), bp_loess_compilation, height = 6.6, width = 7, units = "in", dpi = 600)
+```
+
+## 6.8) Zn supplemental plot 
+```{r Zn Supplementary plot}
+Zn_bp_era_raw_stats <- Zn_bp_era_raw_stats +
+  xlab('Era') + 
+  scale_x_discrete(labels = c("Paleoproterozoic" = "PP", "Mesoproterozoic" = "MP", "Neoproterozoic" = "NP", "Paleozoic" = "PZ")) +
+  labs(tag = 'a') + theme(plot.tag = element_text(family = 'Helvetica', face = 'bold'))
+Zn_bp_period_raw <- Zn_bp_period_raw +
+  xlab('Period') +
+  scale_x_discrete(labels = c(
+    "Orosirian" = "Or",
+    "Statherian" = "Sta",
+    "Calymmian" = "Ca", 
+    "Ectasian" = "Ec", 
+    "Stenian" = "Ste",
+    "Tonian" = "T",
+    "Cryogenian" = "Cr",
+    "Ediacaran" = "E",
+    "Cambrian" = "Cm",
+    "Ordovician" = "O", 
+    "Silurian" = "S", 
+    "Devonian" = "D"
+  )) +
+  labs(tag = 'b') + theme(plot.tag = element_text(family = 'Helvetica', face = 'bold'))
+Zn_bp_loess <- Zn_bp_loess + labs(tag = 'c') + theme(plot.tag = element_text(family = 'Helvetica', face = 'bold'))
+
+Zn_plot_layout <- matrix(c(1,2,2,
+                           3,3,3), nrow = 2, byrow = TRUE)
+Zn_combo_plot <- grid.arrange(Zn_bp_era_raw_stats, Zn_bp_period_raw, Zn_bp_loess, layout_matrix = Zn_plot_layout)
+Zn_combo_plot
+
+
+ggsave(file.path(output_folder, "Fig_S6_Zn_compilation.pdf"), Zn_combo_plot, height = 7, width = 7, units = "in")
+ggsave(file.path(output_folder, "Fig_S6_Zn_compilation.png"), Zn_combo_plot, height = 7, width = 7, units = "in", dpi = 600)
+
+```
+
+
+
+```{r LOESS tuning ext data plot}
+TOC_loess <- ggplot() +
+  theme_classic() +
+  scale_x_reverse() +
+  geom_point(
+    data = df.proxy.TOC, aes(x = interpreted.age, y = TOC..wt..),
+    shape = 1,
+    color = "#DEE2E6",
+    size = 0.6
+  ) +
+  geom_smooth(
+    data = df.proxy.TOC, aes(x = interpreted.age, y = TOC..wt..),
+    method = "loess",
+    #method.args = list(family = 'symmetric'),
+    color = "black", 
+    se = FALSE,
+    span = 0.25
+  ) +
+  geom_smooth(
+    data = df.proxy.TOC, aes(x = interpreted.age, y = TOC..wt..),
+    method = "loess",
+    #method.args = list(family = 'symmetric'),
+    color = "black", linetype = "dashed",
+    se = FALSE,
+    span = 0.7
+  ) +
+  geom_smooth(
+    data = df.proxy.TOC, aes(x = interpreted.age, y = TOC..wt..),
+    method = "loess",
+    #method.args = list(family = 'symmetric'),
+    color = variable_colors["TOC"], fill = "#6C757D",
+    se = TRUE,
+    span = TOC_span_manual
+  ) +
+  annotate("text", x= 1800, y = 3.8, label = paste0("Selected span = ", TOC_span_manual)) +
+  ylab("TOC (wt%)") +
+  coord_cartesian(xlim = c(max_age, min_age), ylim = c(0, 4), expand = FALSE) +
+  #geom_vline(xintercept = c(1600, 1000, 540)) +
+  theme(axis.title.y = element_text(size = 7))
+
+TOC_loess
+
+Ni_loess <- ggplot() +
+  theme_classic() +
+  scale_x_reverse() +
+  geom_point(
+    data = df.proxy.Ni, aes(x = interpreted.age, y = Ni..ppm.),
+    shape = 1,
+    color = "#DEE2E6",
+    size = 0.6
+  ) +
+  geom_smooth(
+    data = df.proxy.Ni, aes(x = interpreted.age, y = Ni..ppm.),
+    method = "loess",
+    #method.args = list(family = 'symmetric'),
+    color = variable_colors["Ni"], fill = "#6C757D",
+    se = TRUE,
+    span = Ni_span_manual
+  ) +
+  geom_smooth(
+    data = df.proxy.Ni, aes(x = interpreted.age, y = Ni..ppm.),
+    method = "loess",
+    #method.args = list(family = 'symmetric'),
+    color = "black",
+    se = FALSE,
+    span = 0.3
+  ) +
+  geom_smooth(
+    data = df.proxy.Ni, aes(x = interpreted.age, y = Ni..ppm.),
+    method = "loess",
+    #method.args = list(family = 'symmetric'),
+    color = "black", linetype = "dashed",
+    se = FALSE,
+    span = 0.7
+  ) +
+  ylab("Ni (ppm)") +
+  annotate("text", x= 1800, y = 90, label = paste0("Selected span = ", Ni_span_manual)) +
+  coord_cartesian(xlim = c(max_age, min_age), ylim = c(0, 100), expand = FALSE) +
+  #geom_vline(xintercept = c(1600, 1000, 540)) +
+  theme(axis.title.y = element_text(size = 7))
+
+Ni_loess
+
+
+Cu_loess <- ggplot() +
+  theme_classic() +
+  scale_x_reverse() +
+  geom_point(
+    data = df.proxy.Cu, aes(x = interpreted.age, y = Cu..ppm.),
+    shape = 1,
+    color = "#DEE2E6",
+    size = 0.6
+  ) +
+  geom_smooth(
+    data = df.proxy.Cu, aes(x = interpreted.age, y = Cu..ppm.),
+    method = "loess",
+    #method.args = list(family = 'symmetric'),
+    color = variable_colors["Cu"], fill = "#6C757D",
+    se = TRUE,
+    span = Cu_span_manual
+  ) +
+  geom_smooth(
+    data = df.proxy.Cu, aes(x = interpreted.age, y = Cu..ppm.),
+    method = "loess",
+    #method.args = list(family = 'symmetric'),
+    color = "black",
+    se = FALSE,
+    span = 0.3
+  ) +
+  geom_smooth(
+    data = df.proxy.Cu, aes(x = interpreted.age, y = Cu..ppm.),
+    method = "loess",
+    #method.args = list(family = 'symmetric'),
+    color = "black", linetype = "dashed",
+    se = FALSE,
+    span = 0.7
+  ) +
+  ylab("Cu (ppm)") +
+  coord_cartesian(xlim = c(max_age, min_age), ylim = c(0, 100), expand = FALSE) +
+  annotate("text", x= 1800, y = 90, label = paste0("Selected span = ", Cu_span_manual)) +
+  #geom_vline(xintercept = c(1600, 1000, 540)) +
+  theme(axis.title.y = element_text(size = 7))
+
+Cu_loess
+
+FePy_loess <- ggplot() +
+  theme_classic() +
+  scale_x_reverse() +
+  geom_point(
+    data = df.proxy.FePy, aes(x = interpreted.age, y = Fe.py..wt..),
+    shape = 1,
+    color = "#DEE2E6",
+    size = 0.6
+  ) +
+  geom_smooth(
+    data = df.proxy.FePy, aes(x = interpreted.age, y = Fe.py..wt..),
+    method = "loess", 
+    #method.args = list(family = 'symmetric'),
+    color = variable_colors["FePy"], fill = "#6C757D", 
+    span = FePy_span_manual
+  ) +
+  geom_smooth(
+    data = df.proxy.FePy, aes(x = interpreted.age, y = Fe.py..wt..),
+    method = "loess", 
+    #method.args = list(family = 'symmetric'),
+    color = "black", 
+    span = 0.3, se = FALSE
+  ) +  geom_smooth(
+    data = df.proxy.FePy, aes(x = interpreted.age, y = Fe.py..wt..),
+    method = "loess", 
+    #method.args = list(family = 'symmetric'),
+    color = "black", linetype = "dashed",
+    span = 0.7, se = FALSE
+  ) +
+  annotate("text", x= 1800, y = 0.6, label = paste0("Selected span = ", FePy_span_manual)) +
+  ylab("FePy (wt%)") +
+  coord_cartesian(xlim = c(max_age, min_age), ylim = c(0, 0.7), expand = FALSE) +
+  #geom_vline(xintercept = c(1600, 1000, 540)) +
+  theme(axis.title.y = element_text(size = 7))
+
+FePy_loess
+
+P_loess <- ggplot() +
+  theme_classic() +
+  scale_x_reverse() +
+  geom_point(
+    data = df.proxy.P, aes(x = interpreted.age, y = P..ppm.),
+    shape = 1,
+    color = "#DEE2E6",
+    size = 0.6
+  ) +
+  geom_smooth(
+    data = df.proxy.P, aes(x = interpreted.age, y = P..ppm.),
+    method = "loess",
+    #method.args = list(family = 'symmetric'),
+    color = variable_colors["P"], fill = "#6C757D",
+    se = TRUE,
+    span = P_span_manual
+  ) +
+  geom_smooth(
+    data = df.proxy.P, aes(x = interpreted.age, y = P..ppm.),
+    method = "loess",
+    #method.args = list(family = 'symmetric'),
+    color = "black", 
+    se = FALSE,
+    span = 0.3
+  ) +
+  geom_smooth(
+    data = df.proxy.P, aes(x = interpreted.age, y = P..ppm.),
+    method = "loess",
+    #method.args = list(family = 'symmetric'),
+    color = "black", linetype = "dashed",
+    se = FALSE,
+    span = 0.7
+  ) +
+  annotate("text", x= 1800, y = 2000, label = paste0("Selected span = ", P_span_manual)) +
+  ylab("P (ppm)") +
+  coord_geo(
+    xlim = c(max_age, min_age), ylim = c(0, 2200),
+    dat = list("periods", "eras"), pos = list("b", "b"), abbrv = list(TRUE, FALSE),
+    size = 2, height = unit(0.25, "cm"),  center_end_labels = TRUE
+  ) +
+  theme(axis.title.y = element_text(size = 7), axis.title.x = element_blank()) 
+#geom_vline(xintercept = c(1600, 1000, 540)) 
+
+P_loess
+
+# Make compilation plot
+bp_theme <- theme(axis.text = element_text(size = 6), 
+                  axis.title.y = element_text(size = 8))
+
+loess_compilation <- ggarrange(
+  TOC_loess + bp_theme + x_axis_blank,
+  Cu_loess + bp_theme + x_axis_blank,
+  Ni_loess + bp_theme + x_axis_blank,
+  FePy_loess + bp_theme + x_axis_blank,
+  P_loess + bp_theme + theme(axis.title.x = element_blank()),
+  nrow = 5, heights = c(1.5, 1.5, 1.5, 1.5, 1.7),
+  align = "v",
+  labels = "auto"
+)
+
+loess_compilation
+
+ggsave(file.path(output_folder, "Fig_S16_Loess Span Compilation.pdf"), loess_compilation, height = 6.6, width = 7, units = "in")
+ggsave(file.path(output_folder, "Fig_S16_Loess Span Compilation.png"), loess_compilation, height = 6.6, width = 7, units = "in", dpi = 600)
+```
+
+
+ # 7) Normalize all data using robust scaling + winsorize to plot together
+```{r}
+robust_scale <- function(x) {
+  (x - median(x, na.rm = TRUE)) / IQR(x, na.rm = TRUE)
+}
+
+scaled_data <- df.shale.proxy %>%
+  mutate(across(all_of(num_var_of_interest), robust_scale))
+
+df_robust_scale <- scaled_data %>%
+  pivot_longer(
+    cols = c(TOC..wt.., Cu..ppm., Ni..ppm., P..ppm., Fe.py..wt..),
+    names_to = "Proxy",
+    values_to = "Value"
+  )
+  
+df_robust_scale <- filter(df_robust_scale, !is.na(Value))
+
+robust_scale_plot <- ggplot(df_robust_scale, aes(x = interpreted.age, y = Value, color = Proxy)) +
+  geom_point(alpha = 0.6) +
+  scale_y_continuous(limits = c(-2, 10))
+robust_scale_plot
+  
+df_robust_scale_capped <- df_robust_scale %>%
+group_by(Proxy) %>%
+mutate(
+p95 = quantile(Value, 0.95),
+Value_capped = pmin(Value, p95)
+) %>%
+ungroup
+
+robust_scale_capped_plot <- ggplot(df_robust_scale_capped, aes(x = interpreted.age, y = Value_capped, color = Proxy)) +
+  geom_point(alpha = 0.6) +
+  scale_y_continuous(limits = c(-2, 10))
+robust_scale_capped_plot
+
+df_robust_scale_capped %>%
+group_by(Proxy) %>%
+summarise(
+n = n(),
+median = median(Value_capped, na.rm = TRUE),
+mean = mean(Value_capped, na.rm = TRUE), 
+prop_below_zero = sum(Value < 0, na.rm = TRUE) / n(),
+min = min(Value_capped, na.rm = TRUE),
+max = max(Value_capped, na.rm = TRUE)
+)
+
+
+span_range <- seq(0.1, 0.8, by = 0.025)
+
+comp_span_results <- data.frame(
+  span = span_range,
+  ENP = NA,
+  RSE = NA
+)
+
+for(i in seq_along(span_range)) {
+  fit <- loess.as(
+  df_robust_scale_capped$interpreted.age, 
+  df_robust_scale_capped$Value_capped,
+  degree = 1, 
+  family = c("gaussian"),
+  user.span = span_range[i],
+  plot = FALSE
+  )
+  comp_span_results$RSE[i] <- fit$s
+  comp_span_results$ENP[i] <- fit$enp
+}
+
+comp_p1 <- ggplot(comp_span_results, aes(span, ENP)) +
+  geom_point(color = 'blue')
+comp_p2 <- ggplot(comp_span_results, aes(span, RSE)) +
+  geom_point(color = "red")
+
+comp_p1 | comp_p2
+
+print(comp_span_results)
+
+comp_span_manual <- 0.4
+
+norm_plot_loess_all <- ggplot(df_robust_scale_capped, aes(interpreted.age, Value_capped, color = Proxy)) +
+  geom_smooth(
+    aes(color = Proxy),
+    method = "loess",
+    span = comp_span_manual,
+    se = FALSE,
+    linewidth = 0.5
+  ) + 
+  scale_color_manual(values = variable_colors.,
+                     breaks = c("TOC..wt..", "Cu..ppm.",
+                                "Ni..ppm.", "Fe.py..wt..",
+                                "P..ppm."),
+  labels = c(
+  "TOC..wt.." = "TOC (wt%)",
+  "P..ppm." = "P (ppm)",
+  "Cu..ppm." = "Cu (ppm)",
+  "Ni..ppm." = "Ni (ppm)",
+  "Fe.py..wt.." = "FePy (wt%)"
+), name = "Proxy") +
+  ylab("Value (robust scaled)") +
+  theme_classic() + geom_hline(yintercept = 0) +
+    geom_smooth(
+    aes(color = 'black'),
+    method = "loess",
+    span = 0.38,
+    se = FALSE,
+    linewidth = 1.5
+  ) + scale_x_reverse(limits = c(2050, 400)) + coord_cartesian(expand = FALSE) +
+  theme(legend.position = c(0.8,0.8),
+        legend.title = element_text(size = 7),
+        legend.text = element_text(size = 6),
+        axis.title.x = element_blank(),
+        #axis.ticks.x = element_blank(),
+        axis.title.y = element_text(size = 7),
+        axis.text.y = element_text(size = 6),
+        axis.line = element_line(linewidth = 0.25),
+        plot.margin = margin(0, 0.208, 0.3, 0, unit = "in")) + back_blank
+  
+norm_plot_loess_all
+
+
+ggsave(file.path(output_folder, "Fig_3_Normalized_RobustScale_allproxies.pdf"), norm_plot_loess_all, height = 4, width = 7, units = 'in')
+
+
+norm_plot_geologic_timescale <- norm_plot_loess_all +
+  coord_geo(
+    xlim = c(max_age, min_age), ylim = c(-0.5, 1.5),
+    dat = list("periods", "eras"), pos = list("b", "b"), abbrv = list(TRUE, FALSE),
+    size = 2, height = unit(0.25, "cm"),  center_end_labels = TRUE
+  ) +
+  xlab('Interpreted Age (Ma)') +
+  theme(plot.margin = margin(t = 12, b = 20))
+
+norm_plot_geologic_timescale
+
+ggsave(file.path(output_folder, "RobustScale_allproxies_geologic_timescale.pdf"), norm_plot_geologic_timescale, height = 4, width = 7, units = 'in')
+
+```

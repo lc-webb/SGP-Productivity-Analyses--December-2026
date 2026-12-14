@@ -1,0 +1,884 @@
+---
+title: "Neoproterozoic Productivity Proxy"
+author: "Lucy C. Webb"
+date: "`r Sys.Date()`"
+output:
+  pdf_document: default
+  html_document: default
+---
+Al NORM CODE- this code reproduces the analyses completed on the raw paleoproductivity proxy data with Al normalized ratios of Cu, Ni, P, and TOC. This is a separate file to ensure that the analyses access the right variables and plots of normalized and non-normalized data are not stored together. 
+
+This code will be used to analyze paleoproductivity proxies through the Mesoproterozoic, Neoproterozoic, and early Paleozoic using geochemical data compiled in the Sedimentary Geochemistry and Paleoenvironments Project database (https://sgp-search.io/search). Data used in this code is from the Phase 2 data compilation. All code included here is to analyze the data and produce the figures from the main text and supplement. 
+
+All code should run if this .Rmd file is in the folder with the dataset downloaded through the SGP API call. If that dataset (as a .csv file) is not present in the folder this .Rmd file is in, use the R script titled '1_SGP_API_call.R' first, then proceed to this .Rmd file. Once you have run the API call script once, you should not have to do it again. 
+
+# 0) Setup
+``` {r, rmd file setup}
+# Global chunk options
+knitr::opts_chunk$set(echo =TRUE,
+                      warning = FALSE,
+                      message = FALSE,
+                      fig.align = "left")
+
+# set seed for reproducibility
+set.seed(87)
+```
+
+
+## 0.1) Load packages
+```{r load packages, echo=TRUE, warnings = FALSE, message=FALSE}
+
+library(dplyr)
+library(ggthemes)
+library(maps)
+library(pals)
+library(simpleboot)
+library(sp)
+library(tidyverse)
+library(grid)
+library(gridExtra)
+library(cowplot)
+library(ggpubr)
+library(ggplot2)
+library(paletteer)
+library(RColorBrewer)
+library(purrr)
+library(ggpmisc)
+library(mcp)
+library(fANCOVA)
+library(multcomp)
+library(multcompView)
+library(rcompanion)
+library(see)
+library(rstatix)
+library(writexl)
+library(here)
+library(deeptime)
+```
+
+## 0.2) Create output folder
+Create an output folder within this directory to maintain file organization and prevent overwriting of the created files. 
+```{r output folder, results='hide'}
+getwd()
+
+# create folder name that auto updates the data
+output_folder <- paste0("AlNormOutput_", format(Sys.Date(), "%m_%Y")) # uses system month and year
+#output_folder <- "Output_for_Publication" 
+
+# generate a directory with that name if it doesn't already exist
+if (!dir.exists(output_folder)) {
+  dir.create(output_folder)
+}
+
+# check it was created
+list.dirs()
+```
+
+## 0.3) Create Values for common plotting customization
+``` {r}
+# blank out axes and backgrounds
+y_axis_blank <- theme(
+  axis.title.y = element_blank(),
+  axis.ticks.y = element_blank(),
+  axis.text.y = element_blank()
+)
+
+x_axis_blank <- theme(
+  axis.title.x = element_blank(),
+  axis.ticks.x = element_blank(),
+  axis.text.x = element_blank()
+)
+
+back_blank <- theme(plot.background = element_blank(),
+    panel.background = element_blank())
+
+# Set consistent color scheme for proxies
+variable_colors <- c(
+  "TOC" = "#5DB8AC",
+  "Cu" = "#EE9780",
+  "Ni" = "#B195C6",
+  "FePy" = "#F0D89E",
+  "P" = "#6FA3C4"
+)
+
+variable_colors. <- c(
+  "TOC.Al" = "#5DB8AC",
+  "Cu.Al" = "#EE9780",
+  "Ni.Al" = "#B195C6",
+  "Fe.py.Al" = "#F0D89E",
+  "P.Al" = "#6FA3C4"
+)
+```
+
+
+# 1) Load Data
+The .csv used here has all data in SGP from 2050 Ma to 400 Ma. This csv should be available in your directory if you used the the R script titled '1_SGP_API_call.R' first.
+
+The API was: 
+{"type":"samples","filters":{"interpreted_age":[400,2050]},"show":["fe_carb_seq","fe_mag_seq","fe","fe_hr_fe_t","fe_ox_seq","fe_py","fe_hr","fe_avs","fe_hcl","fe_py_fe_hr","s_py","s_org","s","avs","s_so4","cas","toc","tic","delta_c13_org","tot_c","delta_c13_carb","delta_o18_carb","carb","n","delta_n15","cn_ratio","p_fe1_seq","p","p_auth_seq","p_mag_seq","p_det_seq","p_fe2_seq","p_inorg","p_org_seq","alu","ca","cu","k","mg","na","ni","si","ti","u","mo","ree","rey","hree","mree","lree","loi","cia","alternate_name","height_meters","section_name","sample_type","site_type","state_province","country","site_desc","coord_lat","craton_terrane","coord_long","basin_name","basin_type","meta_bin","verb_strat_unit","strat_unit","environment_notes","environment_bin","is_turbiditic","geol_age","age_verb","lithology_name","lithology_class","lithology_text","lithology_comp","lithology_notes","fossil_verb","sedstruct_name","interpreted_age","interpreted_age_notes","max_age","min_age","project_name","project_type","data_source","sample_notes","geochem_method","experiment_method_code","analytical_method_code","analysis_ref_short"]}
+```{r load data, echo=TRUE, results='hide', message=FALSE}
+# Load data
+full.data <- read.csv("phase2_2050_400_data.csv")
+
+# Check that loading worked
+glimpse(full.data)
+```
+There should be 41554 obs. of 148 variables to start.
+
+# 2) Filter data
+## 2.1) Age and location filtering
+Now that the full dataset is loaded into R, we will filter for samples with age and geographic location data (required for inverse weighted bootstrap resampling), marine samples, and subset the data for the elements of interest to create a focused dataframe. 
+```{r Interpreted age and lat/long filter, echo=TRUE, message=FALSE}
+ # remove samples without interpreted age and create new df
+df.shale <- filter(full.data, !is.na(interpreted.age))
+
+df.shale <- filter(df.shale, !is.na(site.latitude)) # remove samples without latitude data
+df.shale <- filter(df.shale, !is.na(site.longitude)) # remove samples without longitude data
+
+df.shale <- filter(df.shale, interpreted.age <= 2050)
+df.shale <- filter(df.shale, interpreted.age >= 400)
+
+df.shale <- filter(df.shale, !is.na(Al..wt..) & Al..wt.. >= 1) # remove samples without Al data or with Al < 1 wt%
+
+# Check that no samples without age or spatial data remain in df.shale
+any(is.na(df.shale[, c("interpreted.age", "site.latitude", "site.longitude")])) 
+# If FALSE is returned, no NA's remain in age or lat/long columns
+nrow(df.shale) # returns 40546 rows
+```
+
+## 2.2) Marine, clastic filtering 
+This compilation focuses on proxy data from marine, fine-grained clastic rocks ('shale'). Filter dataset to select only fine-grained clastic lithology classes and remove data from terrestrial deposits (lacustrine and fluvial) and amphibolite grade. 
+```{r marine, shale filtering, echo=TRUE, message=FALSE}
+# Select fine-grained siliciclastic samples or samples with Al wt% > 3.4 (likely shale)
+df.shale <- df.shale %>%
+  filter(is.na(lithology.name) & Al..wt.. >= 3.4 |
+    lithology.name %in% c(
+    "argillite",
+    "clay",
+    "claystone",
+    "meta-argillite",
+    "metapelite",
+    "metasiltstone",
+    "mud",
+    "mudstone",
+    "oil shale",
+    "pelite",
+    "phosphorite",
+    "shale",
+    "silt",
+    "siltite",
+    "siltstone",
+    "slate"
+  ))
+
+# Remove samples from non-marine settings
+df.shale <- df.shale %>%
+  filter(is.na(environmental.bin) |
+    !environmental.bin %in% c("fluvial", "lacustrine", "igneous (sill)"))
+
+# Remove amphibolite grade samples
+df.shale <- df.shale %>%
+  filter(is.na(metamorphic.bin) | !(metamorphic.bin == "Amphibolite"))
+
+nrow(df.shale) # returns 22987 samples
+```
+
+## 2.3) Remove ore grade
+Remove ore grade samples (determined as samples with Mo and U concentrations above 1000ppm).
+```{r ore grade filtering}
+df.shale <- filter(df.shale, Mo..ppm. < 1000 | is.na(Mo..ppm.))
+df.shale <- filter(df.shale, U..ppm. < 1000 | is.na(U..ppm.))
+df.shale <- filter(df.shale, Ni..ppm. < 1000 | is.na(Ni..ppm.))
+df.shale <- filter(df.shale, Cu..ppm. < 1000 | is.na(Cu..ppm.))
+
+df.shale <- filter(df.shale, TOC..wt.. < 20 | is.na(TOC..wt..))
+
+nrow(df.shale) # Returns df with 22847 samples
+```
+
+## 2.4) Select geochemical data of interest + calculate Al ratios
+```{r select geochemical variables of interest, echo=TRUE, message=FALSE}
+# ensure all numeric variables are numeric
+num_var <- c(
+  "height.depth",
+  "site.latitude", "site.longitude",
+  "interpreted.age", "max.age", "min.age",
+  "Fe.carb.seq...wt..", "Fe.ox.seq...wt..", "Fe.mag.seq...wt..", "Fe.py..wt..", 
+  "Fe..wt..","FeHR..wt..", "FeHR.FeT", "Fe.py.FeHR", "Fe.AVS..wt..", 
+  "Fe.HCl..wt..", "S..wt..", "Total.Carbon..wt..", "TOC..wt..", "TIC..wt..", 
+  "N..wt..", "C.N..atomic.", "P..ppm.", "P.Fe1.seq...ppm.", "P.auth.seq...ppm.", 
+  "P.det.seq...ppm.", "P.mag.seq...ppm.", "P.Fe2.seq...ppm.",
+  "P.org.seq...ppm.", "P.inorg..ppm.", "Al..wt..", "Ca..wt..", "Cu..ppm.", 
+  "K..wt..", "Mg..wt..", "Mo..ppm.", "Na..wt..", "Ni..ppm.", "Si..wt..", "Ti..wt..",
+  "U..ppm.", "REE..ppm.", "LREE..ppm.", "MREE..ppm.", "HREE..ppm.", "REY..ppm.", 
+  "LOI..wt..", "CIA", "Zn..ppm."
+)
+
+for (x in num_var) {
+  df.shale[[x]] <- as.numeric(df.shale[[x]])
+}
+
+# select subset of variables of interest
+df.shale.proxy <- df.shale[, c(
+  "sample.identifier",
+  "sample.original.name",
+  "height.depth",
+  "section.name",
+  "stratigraphic.unit",
+  "site.type",
+  "country",
+  "site.latitude", "site.longitude",
+  "metamorphic.bin",
+  "interpreted.age", "max.age", "min.age",
+  "environmental.bin",
+  "lithology.name",
+  "turbiditic..t.f.",
+  "Al..wt..",
+  "Mo..ppm.",
+  "U..ppm.",
+  "Cu..ppm.",
+  "Ni..ppm.",
+  "TOC..wt..",
+  "P..ppm.",
+  "Zn..ppm.",
+  "Fe..wt..", "Fe.carb.seq...wt..", "Fe.ox.seq...wt..", "Fe.mag.seq...wt..", "Fe.py..wt..",
+  "FeHR..wt..", "FeHR.FeT", "Fe.py.FeHR"
+)]
+
+# check new df
+head(df.shale.proxy)
+nrow(df.shale.proxy)
+
+# Calculate Al normalized ratios and store as new variables
+df.shale.proxy$Fe.py.Al <- df.shale.proxy$Fe.py..wt../df.shale.proxy$Al..wt..
+df.shale.proxy$TOC.Al <- df.shale.proxy$TOC..wt../df.shale.proxy$Al..wt..
+df.shale.proxy$Cu.Al <- df.shale.proxy$Cu..ppm./df.shale.proxy$Al..wt..
+df.shale.proxy$Ni.Al <- df.shale.proxy$Ni..ppm./df.shale.proxy$Al..wt..
+df.shale.proxy$P.Al <- df.shale.proxy$P..ppm./df.shale.proxy$Al..wt..
+df.shale.proxy$Zn.Al <- df.shale.proxy$Zn..ppm./df.shale.proxy$Al..wt..
+```
+
+## 2.5) Add Periods to df
+```{r add periods to proxy df, echo=TRUE, results='hide', message=FALSE}
+df.shale.proxy$geological.period <- NA # initiate geologic age column with all NAs
+
+# Assign samples ages based on interpreted age
+df.shale.proxy$geological.period[df.shale.proxy$interpreted.age <= 2050 &
+  df.shale.proxy$interpreted.age > 1800] <- "Orosirian"
+df.shale.proxy$geological.period[df.shale.proxy$interpreted.age <= 1800 &
+  df.shale.proxy$interpreted.age > 1600] <- "Statherian"
+df.shale.proxy$geological.period[df.shale.proxy$interpreted.age <= 1600 &
+  df.shale.proxy$interpreted.age > 1400] <- "Calymmian"
+df.shale.proxy$geological.period[df.shale.proxy$interpreted.age <= 1400 &
+  df.shale.proxy$interpreted.age > 1200] <- "Ectasian"
+df.shale.proxy$geological.period[df.shale.proxy$interpreted.age <= 1200 &
+  df.shale.proxy$interpreted.age > 1000] <- "Stenian"
+df.shale.proxy$geological.period[df.shale.proxy$interpreted.age <= 1000 &
+  df.shale.proxy$interpreted.age > 720] <- "Tonian"
+df.shale.proxy$geological.period[df.shale.proxy$interpreted.age <= 720 &
+  df.shale.proxy$interpreted.age > 635] <- "Cryogenian"
+df.shale.proxy$geological.period[df.shale.proxy$interpreted.age <= 635 &
+  df.shale.proxy$interpreted.age > 541] <- "Ediacaran"
+df.shale.proxy$geological.period[df.shale.proxy$interpreted.age <= 541 &
+  df.shale.proxy$interpreted.age > 485.4] <- "Cambrian"
+df.shale.proxy$geological.period[df.shale.proxy$interpreted.age <= 485.4 &
+  df.shale.proxy$interpreted.age > 443.8] <- "Ordovician"
+df.shale.proxy$geological.period[df.shale.proxy$interpreted.age <= 443.8 &
+  df.shale.proxy$interpreted.age > 419.2] <- "Silurian"
+df.shale.proxy$geological.period[df.shale.proxy$interpreted.age <= 419.2 &
+  df.shale.proxy$interpreted.age > 399] <- "Devonian"
+
+# Make geological.period a factor and relevel for plotting
+df.shale.proxy$geological.period <- factor(df.shale.proxy$geological.period,
+  levels = c(
+    "Orosirian",
+    "Statherian",
+    "Calymmian",
+    "Ectasian",
+    "Stenian",
+    "Tonian",
+    "Cryogenian",
+    "Ediacaran",
+    "Cambrian",
+    "Ordovician",
+    "Silurian",
+    "Devonian"
+  )
+)
+
+# Save period colors from timescale for plotting
+period_colors <- c(
+  "Orosirian" = "#F76898",
+  "Statherian" = "#F875A7",
+  "Calymmian" = "#FDC07A",
+  "Ectasian" = "#FDCC8A",
+  "Stenian" = "#FED99A",
+  "Tonian" = "#FEBF4E",
+  "Cryogenian" = "#FECC5C",
+  "Ediacaran" = "#FED96A",
+  "Cambrian" = "#7FA056",
+  "Ordovician" = "#009720",
+  "Silurian" = "#B3E1B6",
+  "Devonian" = "#C88C37"
+)
+
+# Check that units were labeled correctly
+period_test_plot <- ggplot(data = df.shale.proxy, 
+                           mapping = aes(interpreted.age, geological.period, color = geological.period)) +
+  geom_point() + scale_color_manual(values = period_colors)
+period_test_plot
+```
+
+## 2.6) Add Eras to df
+```{r add eras to proxy df, echo=TRUE, results='hide', message=FALSE}
+df.shale.proxy$geological.era <- NA # initiate geologic age column with all NAs
+
+# Assign samples ages based on interpreted age
+df.shale.proxy$geological.era[df.shale.proxy$interpreted.age <= 2050 &
+  df.shale.proxy$interpreted.age > 1600] <- "Paleoproterozoic"
+df.shale.proxy$geological.era[df.shale.proxy$interpreted.age <= 1600 &
+  df.shale.proxy$interpreted.age > 1000] <- "Mesoproterozoic"
+df.shale.proxy$geological.era[df.shale.proxy$interpreted.age <= 1000 &
+  df.shale.proxy$interpreted.age > 541] <- "Neoproterozoic"
+df.shale.proxy$geological.era[df.shale.proxy$interpreted.age <= 541 &
+  df.shale.proxy$interpreted.age > 400] <- "Paleozoic"
+
+# Make geological.era a factor and relevel for plotting
+df.shale.proxy$geological.era <- factor(df.shale.proxy$geological.era,
+  levels = c(
+    "Paleoproterozoic",
+    "Mesoproterozoic",
+    "Neoproterozoic",
+    "Paleozoic"
+  )
+)
+
+era_colors <- c(
+  "Paleoproterozoic"  = "#F74370",
+  "Mesoproterozoic"   = "#FDB462",
+  "Neoproterozoic"    = "#FEB341",
+  "Paleozoic"         = "#99C08D"
+)
+```
+
+## 2.7) Add timebins to df
+```{r add timebins to proxy df}
+# Parameters for binning
+bin_size <- 75 # set bin size in million years
+max_age <- 2050 # set maximum age of samples to be used in analyses
+min_age <- 400 # set minimum age of samples to be used in analyses
+
+# Bin samples and set assigned age to middle of bin
+df.shale.proxy$time.bin <- seq(
+  min_age, max_age, bin_size)[
+    as.numeric(cut(df.shale.proxy$interpreted.age, seq(min_age, max_age, bin_size)))] 
++ bin_size / 2
+
+# Check binning
+bin_check <- ggplot(data = df.shale.proxy, aes(interpreted.age, time.bin)) +
+  geom_point() +
+  labs(title = "bin check") +
+  scale_y_continuous(breaks = seq(min_age + bin_size / 2, max_age + bin_size / 2, by = bin_size))
+bin_check
+```
+
+
+## 2.8) Save filtered df
+```{r save filtered proxy df, echo=TRUE, results='hide', message=FALSE}
+write.csv(df.shale.proxy, file.path(output_folder, "filtered.phase2.df.csv"))
+```
+
+# 3) Make tables, histograms, and plots of data coverage
+Using the filtered dataset with variables of interest, we will evaluate the temporal and spatial coverage of each proxy of interest. First, we will create a new dataframe with categorical values. This will prevent any additional labeling we do in these steps from impacting the raw data for analyses later. 
+
+## 3.1) Make df with context data as factors
+```{r new df for evaluating data, echo=FALSE}
+df.proxy.prelim.eval <- df.shale.proxy
+
+# Replace NAs with "no data" for plotting context data
+cols_to_clean <- c("lithology.name", "site.type", "environmental.bin", "metamorphic.bin", "turbiditic..t.f.")
+
+for (col in cols_to_clean) {
+  df.proxy.prelim.eval[[col]][df.proxy.prelim.eval[[col]] == ""] <- NA
+  df.proxy.prelim.eval[[col]][is.na(df.proxy.prelim.eval[[col]])] <- "no data"
+}
+
+# Reorder lithology factors for plotting
+df.proxy.prelim.eval$lithology.name <- factor(df.proxy.prelim.eval$lithology.name,
+  levels = c(
+    "claystone",
+    "mudstone",
+    "pelite",
+    "shale",
+    "siltstone",
+    "silt",
+    "argillite",
+    "slate",
+    "metasiltstone",
+    "meta-argillite",
+    "oil shale",
+    "phosphorite",
+    "no data"
+  )
+)
+
+df.proxy.prelim.eval$site.type <- factor(df.proxy.prelim.eval$site.type, levels = c(
+  "core", "outcrop", "cuttings", "no data"
+))
+
+df.proxy.prelim.eval$environmental.bin <- factor(df.proxy.prelim.eval$environmental.bin, levels = c(
+  "inner shelf (marine)", "outer shelf (marine)", "basinal (marine)", "no data"
+))
+
+df.proxy.prelim.eval$metamorphic.bin <- factor(df.proxy.prelim.eval$metamorphic.bin, levels = c(
+  "Diagenetic zone", "Anchizone", "Epizone", "no data"
+))
+
+df.proxy.prelim.eval$turbiditic..t.f.<- factor(df.proxy.prelim.eval$turbiditic..t.f., levels = c(
+  "true" , "false", "no data"
+))
+```
+
+
+## 3.4) Generate summary table of mean, median, and sample counts per bin by proxy
+``` {r, results='hide'}
+# Set FePy (wt%) data to NA for samples classified as euxinic. 
+# All other data from these samples remains for the other analyses. 
+# This ensures we do not lose data and that euxinic samples are removed from FePy analyses
+df.proxy.prelim.eval$Fe.py..wt..[df.proxy.prelim.eval$Fe.py.FeHR >= 0.6 |
+  is.na(df.proxy.prelim.eval$Fe.py.FeHR)] <- NA
+
+num_var_of_interest <- c("Al..wt..", "Cu..ppm.", "Ni..ppm.", "TOC..wt..", 
+                         "P..ppm.", "Fe.py..wt..", "FeHR.FeT", "Fe.py.FeHR", "Zn..ppm.",
+                         "Fe.py.Al", "TOC.Al", "Cu.Al", "Ni.Al", "P.Al", "Zn.Al")
+
+summary_table_era <- df.proxy.prelim.eval %>%
+  group_by(geological.era) %>%
+  summarise(across(
+    .cols = all_of(num_var_of_interest),
+    .fns = list(
+      mean = ~ mean(.x, na.rm = TRUE),
+      median = ~ median(.x, na.rm = TRUE),
+      n = ~ sum(!is.na(.x))
+    ),
+    .names = "{.col}_{.fn}"
+  ))
+
+summary_table_era
+write_xlsx(summary_table_era, file.path(output_folder, "Summary Table_Eras_AlNorm.xlsx"))
+
+summary_table_timebin <- df.proxy.prelim.eval %>%
+  group_by(time.bin) %>%
+  summarise(across(
+    .cols = all_of(num_var_of_interest),
+    .fns = list(
+      mean = ~ mean(.x, na.rm = TRUE),
+      median = ~ median(.x, na.rm = TRUE),
+      n = ~ sum(!is.na(.x))
+    ),
+    .names = "{.col}_{.fn}"
+  ))
+
+summary_table_timebin
+write_xlsx(summary_table_timebin, file.path(output_folder, "Summary Table_Timebin_AlNorm.xlsx"))
+
+summary_table_period <- df.proxy.prelim.eval %>%
+  group_by(geological.period) %>%
+  summarise(across(
+    .cols = all_of(num_var_of_interest),
+    .fns = list(
+      mean = ~ mean(.x, na.rm = TRUE),
+      median = ~ median(.x, na.rm = TRUE),
+      n = ~ sum(!is.na(.x))
+    ),
+    .names = "{.col}_{.fn}"
+  ))
+
+summary_table_period
+write_xlsx(summary_table_period, file.path(output_folder, "Summary Table_Period_AlNorm.xlsx"))
+```
+
+
+# 5) Plot boxplot distributions of raw data with statistics
+## 5.1) Generate dataframes
+The dataframe with all of the raw data of interest is df.shale.proxy. For the future bootstrap analyses, all samples must have an age, lat/lon, and proxy of interest data. The df.shale.proxy is already filtered so that all samples contain age and lat/lon data. However, there are different amounts of samples with data or NA values for each proxy.
+```{r, echo=FALSE, results='hide', message=FALSE}
+# Check that filtering worked and no samples without age or spatial data remain in df.shale.proxy
+any(is.na(df.shale.proxy[, c("interpreted.age", "site.latitude", "site.longitude")])) # If FALSE is returned, no NA's remain in age or lat/long columns
+
+# Make a table with how many values and NA's are in df per column (proxy)
+na_count <- sapply(df.shale.proxy, function(x) sum(is.na(x)))
+value_count <- sapply(df.shale.proxy, function(x) sum(!is.na(x)))
+
+counts_table <- data.frame(NA_Count = na_count, Values = value_count)
+counts_table
+
+strat_unit <- unique(df.shale.proxy$stratigraphic.unit)
+strat_unit_count <- length(strat_unit)
+```
+
+Now, we will make separate dataframes that only include samples with data for the proxy of interest. Name format will be df.proxy.X where X is the element of interest. 
+```{r, echo=FALSE, results='hide', message=FALSE}
+# TOC
+df.proxy.TOC <- filter(df.shale.proxy, !is.na(TOC.Al))
+Mean10_TOC <- mean(df.proxy.TOC$TOC..wt..[df.proxy.TOC$TOC..wt.. >= quantile(df.proxy.TOC$TOC..wt.., 0.90)], na.rm = TRUE)
+nrow(df.proxy.TOC)
+counts_table["TOC..wt..", "Values"] # check that these numbers are the same, this is the number of samples with values per column from above
+
+# Ni
+df.proxy.Ni <- filter(df.shale.proxy, !is.na(Ni.Al))
+Mean10_Ni <- mean(df.proxy.Ni$Ni.Al[df.proxy.Ni$Ni.Al >= quantile(df.proxy.Ni$Ni.Al, 0.90)], na.rm = TRUE)
+nrow(df.proxy.Ni)
+counts_table["Ni.Al", "Values"]
+
+# Cu
+df.proxy.Cu <- filter(df.shale.proxy, !is.na(Cu.Al))
+Mean10_Cu <- mean(df.proxy.Cu$Cu.Al[df.proxy.Cu$Cu.Al >= quantile(df.proxy.Cu$Cu.Al, 0.90)], na.rm = TRUE)
+nrow(df.proxy.Cu)
+counts_table["Cu.Al", "Values"]
+
+# P
+df.proxy.P <- filter(df.shale.proxy, !is.na(P.Al))
+Mean10_P <- mean(df.proxy.P$P.Al[df.proxy.P$P.Al >= quantile(df.proxy.P$P.Al, 0.90)], na.rm = TRUE)
+nrow(df.proxy.P)
+counts_table["P.Al", "Values"]
+
+# Fe.py
+df.proxy.FePy <- filter(df.shale.proxy, Fe.py.FeHR < 0.6) # only selects FePy data from samples with FePy/FeHR < 0.6
+Mean10_FePy <- mean(df.proxy.FePy$Fe.py..wt..[df.proxy.FePy$Fe.py..wt.. >= quantile(df.proxy.FePy$Fe.py..wt.., 0.90)], na.rm = TRUE)
+nrow(df.proxy.FePy)
+sum(df.shale.proxy$Fe.py.FeHR < 0.6, na.rm = TRUE) 
+```
+
+## 5.2) Boxplots binned by era 
+```{r}
+# Define function for annotation of number of samples per bin
+get_box_counts <- function(x, ylim_max) {
+  return(data.frame(
+    y = (median(x) + 0.06 * ylim_max),
+    label = paste0("(", length(x), ")")
+  ))
+}
+
+# Generate boxplots by era
+TOC_bp_era_raw <- ggplot(df.proxy.TOC, aes(geological.era, TOC.Al, group = geological.era)) +
+  theme_classic() +
+  geom_boxplot(width = 0.9, lwd = 0.2, position = position_dodge(width = 0.5), notch = TRUE, fill = variable_colors["TOC"], color = "black", outlier.shape = NA) +
+  coord_cartesian(ylim = c(0, 2), expand = TRUE) +
+  ylab("TOC (wt%)/ Al (wt%)") +
+  stat_summary(fun.data = function(x) get_box_counts(x, ylim_max = 2), geom = "text", size = 2) +
+  theme(axis.title.y = element_text(size = 7), axis.text.y = element_text(size = 5))
+TOC_bp_era_raw
+
+df.proxy.TOC %>%
+  group_by(geological.era) %>%
+  summarise(count = length(na.omit(TOC.Al)))
+
+Cu_bp_era_raw <- ggplot(df.proxy.Cu, aes(geological.era, Cu.Al, group = geological.era)) +
+  theme_classic() +
+  geom_boxplot(width = 0.9, lwd = 0.2, position = position_dodge(0.5), notch = TRUE, fill = variable_colors["Cu"], color = "black", outlier.shape = NA) +
+  coord_cartesian(ylim = c(0, 20), expand = TRUE) +
+  ylab("Cu (ppm)/ Al (wt%)") +
+  stat_summary(fun.data = function(x) get_box_counts(x, ylim_max = 20), geom = "text", size = 2) +
+  theme(axis.title.y = element_text(size = 7), axis.text.y = element_text(size = 5))
+Cu_bp_era_raw
+
+Ni_bp_era_raw <- ggplot(df.proxy.Ni, aes(geological.era, Ni.Al, group = geological.era)) +
+  theme_classic() +
+  geom_boxplot(width = 0.9, lwd = 0.2, position = position_dodge(0.5), notch = TRUE, fill = variable_colors["Ni"], color = "black", outlier.shape = NA) +
+  coord_cartesian(ylim = c(0, 20), expand = TRUE) +
+  ylab("Ni (ppm)/ Al (wt%)") +
+  stat_summary(fun.data = function(x) get_box_counts(x, ylim_max = 20), geom = "text", size = 2) +
+  theme(axis.title.y = element_text(size = 7), axis.text.y = element_text(size = 5))
+
+Ni_bp_era_raw
+
+FePy_bp_era_raw <- ggplot(df.proxy.FePy, aes(geological.era, Fe.py..wt.., group = geological.era)) +
+  theme_classic() +
+  geom_boxplot(width = 0.9, lwd = 0.2, position = position_dodge(0.5), notch = TRUE, fill = variable_colors["FePy"], color = "black", outlier.shape = NA) +
+  coord_cartesian(ylim = c(0, 1.5), expand = TRUE) +
+  ylab("FePy (wt%)") +
+  stat_summary(fun.data = function(x) get_box_counts(x, ylim_max = 1.5), geom = "text", size = 2) +
+ theme(axis.title.y = element_text(size = 7), axis.text.y = element_text(size = 5))
+FePy_bp_era_raw
+
+P_bp_era_raw <- ggplot(df.proxy.P, aes(geological.era, P.Al, group = geological.era)) +
+  theme_classic() +
+  geom_boxplot(width = 0.9, lwd = 0.2, position = position_dodge(0.5), notch = TRUE, fill = variable_colors["P"], color = "black", outlier.shape = NA) +
+  ylab("P (ppm)/Al (wt%)") +
+  stat_summary(fun.data = function(x) get_box_counts(x, ylim_max = 500), geom = "text", size = 2) +
+  theme(axis.title.y = element_text(size = 7), axis.text.y = element_text(size = 5), axis.text.x = element_text(angle = -25, hjust = 0, size = 7, color = 'black'), axis.title.x = element_blank()) +
+  coord_cartesian(ylim = c(0, 500), expand = TRUE)
+P_bp_era_raw
+
+# Make compilation plot
+bp_era_raw_compilation <- ggarrange2(
+  TOC_bp_era_raw +  x_axis_blank + back_blank,
+  Cu_bp_era_raw +  x_axis_blank + back_blank,
+  Ni_bp_era_raw +  x_axis_blank + back_blank,
+  FePy_bp_era_raw +  x_axis_blank + back_blank,
+  P_bp_era_raw + back_blank,
+  nrow = 5, heights = c(1.5, 1.5, 1.5, 1.5, 1.5)
+)
+
+bp_era_raw_compilation
+
+ggsave(file.path(output_folder, "Raw Boxplots Al Norm Comp-Eras.pdf"), bp_era_raw_compilation, height = 10, width = 3.5)
+```
+
+
+## 5.4) Test for normality with QQ plot
+```{r}
+qq_plot_TOC <- ggplot(df.proxy.TOC, aes(sample = TOC.Al)) +
+  stat_qq() +  
+  stat_qq_line() +
+  labs(x = "Theoretical Quantiles",
+       y = "Sample Quantiles",
+       title = "TOC (wt%)")
+qq_plot_TOC
+
+qq_plot_Ni <- ggplot(df.proxy.Ni, aes(sample = Ni.Al)) +
+  stat_qq() +  
+  stat_qq_line() +
+  labs(x = "Theoretical Quantiles",
+       y = "Sample Quantiles",
+       title = "Ni (ppm)")
+qq_plot_Ni
+
+qq_plot_Cu <- ggplot(df.proxy.Cu, aes(sample = Cu.Al)) +
+  stat_qq() +  
+  stat_qq_line() +
+  labs(x = "Theoretical Quantiles",
+       y = "Sample Quantiles",
+       title = "Cu (ppm)")
+qq_plot_Cu
+
+qq_plot_P <- ggplot(df.proxy.P, aes(sample = P.Al)) +
+  stat_qq() +  
+  stat_qq_line() +
+  labs(x = "Theoretical Quantiles",
+       y = "Sample Quantiles", 
+       title = "P (ppm)")
+qq_plot_P
+
+qq_plot_FePy <- ggplot(df.proxy.FePy, aes(sample = Fe.py..wt..)) +
+  stat_qq() +  
+  stat_qq_line() +
+  labs(x = "Theoretical Quantiles",
+       y = "Sample Quantiles",
+       title = "FePy (wt%)")
+qq_plot_FePy
+```
+
+## 5.4) Kruskal test statistics on eras bp
+```{r}
+TOC_kruskal_result <-kruskal.test(TOC.Al ~ geological.era, data = df.proxy.TOC)
+TOC_kruskal_result
+
+FePy_kruskal_result <- kruskal.test(Fe.py..wt.. ~ geological.era, data = df.proxy.FePy)
+FePy_kruskal_result
+
+Cu_kruskal_result <- kruskal.test(Cu.Al ~ geological.era, data = df.proxy.Cu)
+Cu_kruskal_result
+
+Ni_kruskal_result <- kruskal.test(Ni.Al ~ geological.era, data = df.proxy.Ni)
+Ni_kruskal_result
+
+P_kruskal_result <- kruskal.test(P.Al ~ geological.era, data = df.proxy.P)
+P_kruskal_result
+
+kruskal_results_table <- do.call(rbind, list(
+  TOC = TOC_kruskal_result,
+  Cu = Cu_kruskal_result,
+  Ni = Ni_kruskal_result,
+  FePy = FePy_kruskal_result,
+  P = P_kruskal_result
+))
+kruskal_results_table
+# All were significant, proceed to post-hoc test for all groups
+```
+
+## 5.6) Eras BP with stats
+```{r}
+# Perform pairwise comparisons for each combination of geological.era using Dunn test
+# bonferroni correction used because it is the most stringent and small number of comparisons
+
+## TOC
+TOC_dunn_result_eras <- as.data.frame(dunn_test(df.proxy.TOC, TOC.Al ~ geological.era,
+  p.adjust.method = "bonferroni",
+  detailed = FALSE
+))
+TOC_dunn_result_eras$comparison <- paste(TOC_dunn_result_eras$group1,
+  TOC_dunn_result_eras$group2,
+  sep = "-"
+)
+TOC_cld_era <- cldList(p.adj ~ comparison,
+  data = TOC_dunn_result_eras,
+  threshold = 0.05
+)
+colnames(TOC_cld_era)[1] <- "geological.era"
+
+TOC_q3_df <- df.proxy.TOC %>%
+  group_by(geological.era) %>%
+  summarise(Q3 = quantile(TOC.Al, 0.75), .groups = "drop")
+
+TOC_cld_era <- left_join(TOC_cld_era, TOC_q3_df, by = "geological.era")
+TOC_cld_era
+
+## FePy
+FePy_dunn_result_eras <- as.data.frame(dunn_test(df.proxy.FePy, Fe.py..wt.. ~ geological.era,
+  p.adjust.method = "bonferroni",
+  detailed = FALSE
+))
+FePy_dunn_result_eras$comparison <- paste(FePy_dunn_result_eras$group1,
+  FePy_dunn_result_eras$group2,
+  sep = "-"
+)
+FePy_cld_era <- cldList(p.adj ~ comparison,
+  data = FePy_dunn_result_eras,
+  threshold = 0.05
+)
+colnames(FePy_cld_era)[1] <- "geological.era"
+FePy_q3_df <- df.proxy.FePy %>%
+  group_by(geological.era) %>%
+  summarise(Q3 = quantile(Fe.py..wt.., 0.75), .groups = "drop")
+
+FePy_cld_era <- left_join(FePy_cld_era, FePy_q3_df, by = "geological.era")
+FePy_cld_era
+
+## Cu
+Cu_dunn_result_eras <- as.data.frame(dunn_test(df.proxy.Cu, Cu.Al ~ geological.era,
+  p.adjust.method = "bonferroni",
+  detailed = FALSE
+))
+Cu_dunn_result_eras$comparison <- paste(Cu_dunn_result_eras$group1,
+  Cu_dunn_result_eras$group2,
+  sep = "-"
+)
+Cu_cld_era <- cldList(p.adj ~ comparison,
+  data = Cu_dunn_result_eras,
+  threshold = 0.05
+)
+colnames(Cu_cld_era)[1] <- "geological.era"
+Cu_q3_df <- df.proxy.Cu %>%
+  group_by(geological.era) %>%
+  summarise(Q3 = quantile(Cu.Al, 0.75), .groups = "drop")
+
+Cu_cld_era <- left_join(Cu_cld_era, Cu_q3_df, by = "geological.era")
+Cu_cld_era
+
+## Ni
+Ni_dunn_result_eras <- as.data.frame(dunn_test(df.proxy.Ni, Ni.Al ~ geological.era,
+  p.adjust.method = "bonferroni",
+  detailed = FALSE
+))
+Ni_dunn_result_eras$comparison <- paste(Ni_dunn_result_eras$group1,
+  Ni_dunn_result_eras$group2,
+  sep = "-"
+)
+Ni_cld_era <- cldList(p.adj ~ comparison,
+  data = Ni_dunn_result_eras,
+  threshold = 0.05
+)
+
+colnames(Ni_cld_era)[1] <- "geological.era"
+Ni_q3_df <- df.proxy.Ni %>%
+  group_by(geological.era) %>%
+  summarise(Q3 = quantile(Ni.Al, 0.75), .groups = "drop")
+
+Ni_cld_era <- left_join(Ni_cld_era, Ni_q3_df, by = "geological.era")
+Ni_cld_era
+
+
+## P
+P_dunn_result_eras <- as.data.frame(dunn_test(df.proxy.P, P.Al ~ geological.era,
+  p.adjust.method = "bonferroni",
+  detailed = FALSE
+))
+P_dunn_result_eras$comparison <- paste(P_dunn_result_eras$group1,
+  P_dunn_result_eras$group2,
+  sep = "-"
+)
+P_cld_era <- cldList(p.adj ~ comparison,
+  data = P_dunn_result_eras,
+  threshold = 0.05
+)
+colnames(P_cld_era)[1] <- "geological.era"
+P_cld_era
+
+P_q3_df <- df.proxy.P %>%
+  group_by(geological.era) %>%
+  summarise(Q3 = quantile(P.Al, 0.75), .groups = "drop")
+
+P_cld_era <- left_join(P_cld_era, P_q3_df, by = "geological.era")
+P_cld_era
+
+# Add to CLD to Eras bp
+TOC_bp_era_raw_stats <- TOC_bp_era_raw +
+  stat_kruskal_test(
+    label = "Kruskal-Wallis, italic(p) = {p.format}",
+    parse = TRUE,
+    label.y = 1.5, label.x = 2.5, size = 2
+  ) +
+  geom_text(
+    data = TOC_cld_era,
+    aes(x = geological.era, y = Q3, label = Letter),
+    nudge_x = 0.1, nudge_y = 0.2, size = 2.5
+  )
+TOC_bp_era_raw_stats
+
+FePy_bp_era_raw_stats <- FePy_bp_era_raw +
+  stat_kruskal_test(
+    label = "Kruskal-Wallis, italic(p) = {p.format}",
+    label.y = 1.25, label.x = 2.5, size = 2
+  ) +
+  geom_text(
+    data = FePy_cld_era,
+    aes(x = geological.era, y = Q3, label = Letter),
+    nudge_x = 0.1, nudge_y = 0.15, size = 2.5
+  )
+FePy_bp_era_raw_stats
+
+Cu_bp_era_raw_stats <- Cu_bp_era_raw +
+  stat_kruskal_test(
+    label = "Kruskal-Wallis, italic(p) = {p.format}",
+    label.y = 15, label.x = 2.5, size = 2
+  ) +
+  geom_text(
+    data = Cu_cld_era,
+    aes(x = geological.era, y = Q3, label = Letter),
+    nudge_x = 0.1, nudge_y = 2, size = 2.5
+  )
+Cu_bp_era_raw_stats
+
+Ni_bp_era_raw_stats <- Ni_bp_era_raw +
+  stat_kruskal_test(label = "Kruskal-Wallis, italic(p) = {p.format}",
+    label.y = 15, label.x = 2.5, size = 2) +
+  geom_text(data = Ni_cld_era,
+    aes(x = geological.era, y = Q3, label = Letter),
+    nudge_x = 0.1, nudge_y = 2, size = 2.5)
+Ni_bp_era_raw_stats
+
+P_bp_era_raw_stats <- P_bp_era_raw +
+  stat_kruskal_test(label = "Kruskal-Wallis, italic(p) = {p.format}",
+    label.y = 400, label.x = 2.5, size = 2) +
+  geom_text(data = P_cld_era,
+    aes(x = geological.era, y = Q3, label = Letter),
+    nudge_x = 0.1, nudge_y = 25, size = 2.5)
+P_bp_era_raw_stats
+
+
+bp_era_raw_stats_compilation <- ggarrange(
+  TOC_bp_era_raw_stats + x_axis_blank + theme(line = element_line(linewidth = 0.25)),
+  Cu_bp_era_raw_stats + x_axis_blank + theme(line = element_line(linewidth = 0.25)),
+  Ni_bp_era_raw_stats + x_axis_blank + theme(line = element_line(linewidth = 0.25)),
+  P_bp_era_raw_stats + theme(line = element_line(linewidth = 0.25)),
+  nrow = 4, heights = c(1.5, 1.5, 1.5, 1.5),
+  labels = 'auto', font.label = list(size=10)
+)
+
+bp_era_raw_stats_compilation
+ 
+ggsave(file.path(output_folder, "Fig_S4_AlNorm_Eras_boxplot.pdf"), bp_era_raw_stats_compilation, height = 6.6, width = 3.5, units = 'in')
+ggsave(file.path(output_folder, "Fig_S4_AlNorm_Eras_boxplot.png"), bp_era_raw_stats_compilation, height = 6.6, width = 3.5, units = 'in', dpi = 600)
+```
